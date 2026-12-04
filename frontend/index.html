@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f3ec">
-  <meta name="description" content="智慧家庭電力管理系統：即時用電、電器操作、規則模擬與決策紀錄。">
+  <meta name="description" content="智慧家庭電力管理系統：以互動房屋地圖查看房間、電器、即時功率與系統決策。">
   <title>智慧家庭電力管理系統 | 居家用電</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
@@ -29,7 +29,7 @@
   <main class="page-shell">
     <section id="dashboard" class="page" aria-labelledby="dash-title">
       <div class="welcome-banner">
-        <div class="welcome-copy"><span class="eyebrow">OUR HOME · OUR ENERGY</span><h1 id="dash-title">今日家庭用電概況</h1><p>掌握家中電力狀態，讓舒適與安心恰到好處。</p></div>
+        <div class="welcome-copy"><span class="eyebrow">OUR HOME · OUR ENERGY</span><h1 id="dash-title">今天，家的電力剛剛好</h1><p>從每一個房間開始，輕鬆掌握家中的用電節奏。</p></div>
         <div class="home-art" aria-hidden="true"><div class="art-sun"></div><div class="art-window"></div><div class="art-shelf"></div><div class="art-sofa"><span></span><span></span></div><div class="art-plant"><i></i><i></i><i></i><i></i></div></div>
       </div>
       <section class="summary-panel" aria-label="用電總覽">
@@ -40,9 +40,24 @@
         <div id="overall-badge" class="overall-badge">等待系統資料</div>
       </section>
       <section id="warnings-section" class="warnings-section hidden" aria-label="系統提醒"><div class="warnings-title"><span class="warning-mark">!</span> 系統提醒</div><ul id="warnings-list"></ul></section>
-      <div class="section-heading"><div><span class="eyebrow">APPLIANCE MANAGEMENT</span><h2>房間與電器管理</h2></div><p id="appliance-count" class="section-description">載入電器資料中…</p></div>
-      <div id="room-filters" class="room-filters" aria-label="房間篩選"><button type="button" class="filter-button active" data-room="all">全部</button></div>
-      <div id="appliance-grid" class="appliance-grid" aria-live="polite"><p class="empty-state">正在載入電器資料…</p></div>
+      <section class="house-section" aria-labelledby="house-title">
+        <div class="section-heading house-heading">
+          <div>
+            <span class="eyebrow">EXPLORE YOUR HOME</span>
+            <h2 id="house-title">走進你的家 <span class="heading-leaf" aria-hidden="true">✳</span></h2>
+            <p class="house-subtitle">每個房間都在這裡。選一個房間，看看裡面的電器正在做什麼。</p>
+          </div>
+          <div class="house-counts"><span id="map-room-count">— 個房間</span><span class="house-count-sep" aria-hidden="true">·</span><span id="appliance-count">— 台電器</span></div>
+        </div>
+        <div class="house-layout">
+          <div class="floorplan-shell">
+            <div class="floorplan-bar"><div class="floorplan-bar-left"><span class="plan-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8v10H3z"/><path d="M9 21v-7h6v7"/></svg></span><strong>我的家 · 空間總覽</strong></div><span class="plan-live"><i></i> 即時更新</span></div>
+            <div id="house-map" class="house-map" role="group" aria-label="選擇房間查看其電器和用電狀態"><p class="empty-state map-loading">正在建立房間配置…</p></div>
+            <div class="plan-footer"><span class="plan-hint">平面配置為示意圖，實際房間與電器來自系統資料</span><div class="map-legend"><span><i class="legend-dot on"></i>運作中</span><span><i class="legend-dot delayed"></i>延後</span><span><i class="legend-dot faulted"></i>故障</span></div></div>
+          </div>
+          <aside id="room-detail" class="room-detail" aria-label="選取房間的電器詳情"><div class="detail-loading"><span aria-hidden="true">⌂</span><p>選擇房間以查看電器</p></div></aside>
+        </div>
+      </section>
       <section class="recent-panel"><div class="recent-heading"><div><span class="eyebrow">RECENT ACTIVITY</span><h2>最近決策紀錄</h2></div><a href="#decisions" class="text-link">查看全部 <span aria-hidden="true">→</span></a></div><div id="recent-decisions" class="recent-list"><p class="empty-subtle">正在載入…</p></div></section>
     </section>
 

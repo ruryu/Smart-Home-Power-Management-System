@@ -5,7 +5,7 @@
 const API = '/api';
 const REFRESH_INTERVAL = 2000;
 const ui = {
-  status: null, decisions: [], roomFilter: 'all', ruleFilter: 'all', busy: false,
+  status: null, decisions: [], selectedRoomId: null, ruleFilter: 'all', busy: false,
   page: 'dashboard', healthOk: false, statusError: '', decisionError: '',
   applianceSelectSignature: '', roomSelectSignature: '', toastTimer: null,
 };
@@ -27,11 +27,6 @@ const ACTION_ZH = {
   'priority-revoke': '撤銷優先權', fault: '異常停機', repair: '修復完成',
 };
 const STATE_ZH = { off: '已關閉', on: '正常運作', delayed: '延後運作', reduced: '降低功率', faulted: '故障停機' };
-const ROOM_GROUPS = [
-  { key: 'all', text: '全部' }, { key: 'living', text: '客廳' },
-  { key: 'bedroom', text: '臥室' }, { key: 'kitchen', text: '廚房' }, { key: 'bathroom', text: '浴室' },
-];
-
 const $ = (id) => document.getElementById(id);
 const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -56,7 +51,9 @@ async function request(path, options = {}) {
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const message = typeof data?.message === 'string' ? data.message : `請求失敗（HTTP ${response.status}）`;
-    const detail = Array.isArray(data?.details) ? `：${data.details.join('、')}` : '';
+    const details = data?.details;
+    const shortage = details && typeof details === 'object' && !Array.isArray(details) ? (details.shortageWatts ?? details.shortage ?? details.missingWatts ?? details.shortfallWatts) : undefined;
+    const detail = Number.isFinite(Number(shortage)) && shortage !== undefined ? `（電力不足 ${number(shortage)} W）` : Array.isArray(details) ? `：${details.join('、')}` : typeof details === 'string' ? `：${details}` : '';
     throw new Error(message + detail);
   }
   return data;
@@ -104,19 +101,21 @@ async function loadStatus() {
     ui.statusError = error.message || '無法取得用電狀態';
     if (firstFailure) toast(`用電資料暫時無法更新：${ui.statusError}`, true);
     renderWarnings();
-    if (!ui.status) $('appliance-grid').innerHTML = '<p class="empty-state">目前無法讀取電器資料。請確認 Docker 已啟動，且 /api/status 可以正常回應。</p>';
+    if (!ui.status) { $('house-map').innerHTML = '<p class="empty-state map-loading">目前無法讀取房間資料。請確認 Docker 已啟動，且 /api/status 可以正常回應。</p>'; $('room-detail').innerHTML = '<div class="detail-loading">暫時無法讀取電器資料</div>'; }
   }
 }
 async function loadDecisions() {
   if (ui.busy || document.hidden) return;
   try {
-    const data = await request('/decisions?limit=100');
+    const data = await request('/decisions');
     if (!Array.isArray(data)) throw new Error('決策資料格式不正確');
     ui.decisions = data;
     ui.decisionError = '';
     renderDecisions();
   } catch (error) {
-    ui.decisionError = error.message || '無法取得決策紀錄';
+    ui.decisionError = /Cannot GET|404|Not Found/i.test(error.message || '')
+      ? '目前無法取得決策紀錄，請確認後端已提供決策紀錄功能。'
+      : (error.message || '暫時無法取得決策紀錄');
     renderDecisions();
   }
 }
@@ -194,21 +193,61 @@ function iconFor(appliance) {
   if (name.includes('oven') || name.includes('烤箱')) return 'oven';
   return 'generic';
 }
-function groupFor(room) {
-  const name = (room?.name || '').toLowerCase();
-  if (name.startsWith('living') || name.includes('客廳')) return 'living';
-  if (name.startsWith('bedroom') || name.includes('臥室')) return 'bedroom';
-  if (name === 'kitchen' || name.includes('廚房')) return 'kitchen';
-  if (name === 'bathroom' || name.includes('浴室')) return 'bathroom';
-  return `room-${room?.id}`;
+// The backend exposes rooms, not room coordinates. We draw a stable illustrative
+// floor plan and place EVERY real room by id; "Living Room A/B" stay distinct.
+function roomType(room) {
+  const name = String(room?.name || '').toLowerCase();
+  if (name.includes('living') || name.includes('客廳')) return 'living';
+  if (name.includes('bedroom') || name.includes('臥室') || name.includes('房間')) return 'bedroom';
+  if (name.includes('kitchen') || name.includes('廚房')) return 'kitchen';
+  if (name.includes('bathroom') || name.includes('浴室')) return 'bathroom';
+  return 'other';
 }
-function buildRoomFilters() {
-  const rooms = ui.status.rooms || [];
-  const groups = ROOM_GROUPS.map((group) => ({ ...group }));
-  const others = rooms.filter((room) => !ROOM_GROUPS.some((group) => group.key === groupFor(room)));
-  others.forEach((room) => groups.push({ key: `room-${room.id}`, text: friendlyRoom(room.name) }));
-  if (!groups.some((group) => group.key === ui.roomFilter)) ui.roomFilter = 'all';
-  $('room-filters').innerHTML = groups.map((group) => `<button type="button" class="filter-button ${ui.roomFilter === group.key ? 'active' : ''}" data-room="${safe(group.key)}" aria-pressed="${ui.roomFilter === group.key}">${safe(group.text)}</button>`).join('');
+function roomSortValue(room) {
+  const name = String(room.name || '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+  const type = roomType(room);
+  const variant = /(?:\ba\b|１|1|一)$/.test(name) ? 0 : /(?:\bb\b|２|2|二)$/.test(name) ? 1 : 2;
+  return ({ living: 0, kitchen: 2, bedroom: 3, bathroom: 5, other: 6 }[type] ?? 6) * 10 + (type === 'living' || type === 'bedroom' ? variant : 0);
+}
+function orderedRooms(rooms) {
+  return [...rooms].sort((a, b) => roomSortValue(a) - roomSortValue(b) || a.id - b.id);
+}
+function roomAppliances(id) {
+  return (ui.status?.appliances || []).filter((appliance) => appliance.roomId === id).sort((a,b) => applianceRank(a) - applianceRank(b));
+}
+function roomHealth(appliances) {
+  if (appliances.some((a) => a.state === 'faulted')) return 'faulted';
+  if (appliances.some((a) => a.state === 'delayed')) return 'delayed';
+  if (appliances.some((a) => a.state === 'reduced')) return 'reduced';
+  if (appliances.some((a) => a.currentPower > 0)) return 'on';
+  return 'off';
+}
+function roomHealthLabel(health) {
+  return ({ faulted: '需要處理', delayed: '正在調度', reduced: '已降低功率', on: '供電正常', off: '目前待機' })[health] || '目前待機';
+}
+function roomFurniture(type) {
+  // Furniture is deliberately built with CSS shapes rather than uploaded images.
+  if (type === 'living') return '<div class="floor-furniture"><span class="f-sofa"><i></i><i></i></span><span class="f-table"></span><span class="f-plant"></span></div>';
+  if (type === 'bedroom') return '<div class="floor-furniture"><span class="f-bed"><i></i><i></i></span><span class="f-nightstand"></span><span class="f-rug"></span></div>';
+  if (type === 'kitchen') return '<div class="floor-furniture"><span class="f-counter"></span><span class="f-sink"></span><span class="f-stove"><i></i><i></i></span></div>';
+  if (type === 'bathroom') return '<div class="floor-furniture"><span class="f-tub"></span><span class="f-basin"></span><span class="f-bathmat"></span></div>';
+  return '<div class="floor-furniture"><span class="f-extra"><i></i></span><span class="f-plant"></span></div>';
+}
+function mapTile(room, index) {
+  const type = roomType(room);
+  const appliances = roomAppliances(room.id);
+  const power = appliances.reduce((total,a) => total + (Number(a.currentPower) || 0), 0);
+  const health = roomHealth(appliances);
+  const selected = ui.selectedRoomId === room.id;
+  const tags = appliances.length ? appliances.slice(0,3).map((item) => `<span class="map-appliance-label ${safe(item.state)}"><i aria-hidden="true"></i>${safe(friendlyName(item.name))}</span>`).join('') + (appliances.length > 3 ? `<span class="map-more">+${appliances.length - 3}</span>` : '') : '<span class="map-no-device">尚未配置電器</span>';
+  return `<button type="button" class="map-room type-${type} ${selected ? 'selected' : ''} state-${health}" data-room-id="${room.id}" aria-pressed="${selected}" aria-label="${safe(friendlyRoom(room.name))}，${number(power)} 瓦，${appliances.length} 台電器，${roomHealthLabel(health)}">
+      <div class="map-room-top"><span class="room-sequence">${String(index + 1).padStart(2,'0')}</span><span class="map-room-signal signal-${health}"><i></i>${roomHealthLabel(health)}</span></div>
+      <strong class="map-room-title">${safe(friendlyRoom(room.name))}</strong>
+      <div class="map-room-power">${number(power)} <small>W</small></div>
+      ${roomFurniture(type)}
+      <div class="map-appliance-tags">${tags}</div>
+      <div class="map-room-bottom"><span>${appliances.length} 台電器</span><span class="map-enter">查看詳情 <span aria-hidden="true">↗</span></span></div>
+    </button>`;
 }
 function applianceRank(appliance) {
   const name = String(appliance.name || '').toLowerCase();
@@ -238,15 +277,39 @@ function applianceCard(item) {
 }
 function renderAppliances() {
   if (!ui.status) return;
-  buildRoomFilters();
-  const roomById = new Map(ui.status.rooms.map((room) => [room.id, room]));
-  const items = ui.status.appliances.filter((item) => {
-    if (ui.roomFilter === 'all') return true;
-    const room = roomById.get(item.roomId);
-    return groupFor(room) === ui.roomFilter;
-  }).sort((a, b) => applianceRank(a) - applianceRank(b));
-  $('appliance-count').textContent = `目前顯示 ${items.length} / ${ui.status.appliances.length} 台電器`;
-  $('appliance-grid').innerHTML = items.length ? items.map(applianceCard).join('') : '<p class="empty-state">這個房間目前沒有電器。</p>';
+  const rooms = orderedRooms(ui.status.rooms);
+  $('map-room-count').textContent = `${rooms.length} 個房間`;
+  $('appliance-count').textContent = `${ui.status.appliances.length} 台電器`;
+  if (rooms.length === 0) {
+    $('house-map').innerHTML = '<p class="empty-state map-loading">尚無房間。請前往系統設定新增房間。</p>';
+    $('room-detail').innerHTML = '<div class="detail-loading"><p>目前沒有可查看的房間</p><a href="#settings" class="button secondary">前往系統設定</a></div>';
+    ui.selectedRoomId = null;
+    return;
+  }
+  if (!rooms.some((room) => room.id === ui.selectedRoomId)) {
+    const firstOccupied = rooms.find((room) => roomAppliances(room.id).length > 0);
+    ui.selectedRoomId = (firstOccupied || rooms[0]).id;
+  }
+  const signature = rooms.map((r) => `${r.id}:${r.name}`).join('|') + '||' + ui.status.appliances.map((a) => `${a.id}:${a.roomId}:${a.state}:${a.currentPower}:${a.requestedOn}:${a.priorityOrder}:${a.ratedPower}:${a.reason || ''}`).join('|');
+  // Avoid rebuilding the floorplan every 2 seconds if the data and selection are unchanged.
+  const mapSignature = `${signature}#${ui.selectedRoomId}#${ui.busy}`;
+  if (ui.mapSignature !== mapSignature) {
+    ui.mapSignature = mapSignature;
+    $('house-map').innerHTML = rooms.map(mapTile).join('');
+  }
+  if (ui.detailSignature === mapSignature) return;
+  ui.detailSignature = mapSignature;
+  const room = rooms.find((item) => item.id === ui.selectedRoomId);
+  const appliances = roomAppliances(room.id);
+  const power = appliances.reduce((total,item) => total + (Number(item.currentPower) || 0), 0);
+  const health = roomHealth(appliances);
+  $('room-detail').innerHTML = `<div class="detail-head"><span class="eyebrow">ROOM DETAILS / ${String(room.id).padStart(2,'0')}</span><span class="detail-active-indicator ${health}"><i></i>${roomHealthLabel(health)}</span></div>
+    <h3 class="detail-title">${safe(friendlyRoom(room.name))}</h3>
+    <p class="detail-description">這個房間的用電與電器狀態</p>
+    <div class="detail-stats"><div><span>房間目前耗電</span><strong>${number(power)} <small>W</small></strong></div><div><span>房內電器</span><strong>${appliances.length} <small>台</small></strong></div></div>
+    <div class="detail-divider"><span>電器清單</span><span>${appliances.length} ITEMS</span></div>
+    <div class="room-device-list">${appliances.length ? appliances.map(applianceCard).join('') : '<div class="room-empty"><span aria-hidden="true">⌂</span><strong>這個房間還沒有電器</strong><p>可以在系統設定中將電器配置到這裡。</p><a href="#settings" class="button secondary">管理房間與電器</a></div>'}</div>
+    <div class="detail-bottom-note">由系統規則自動調整的電器，會顯示實際狀態與調整原因。</div>`;
 }
 
 function renderDecisions() {
@@ -368,8 +431,8 @@ function manageRowAction(action, id) {
 function bindEvents() {
   window.addEventListener('hashchange', setPageFromHash);
   document.addEventListener('click', (event) => {
-    const roomButton = event.target.closest('button[data-room]');
-    if (roomButton && ui.status) { ui.roomFilter = roomButton.dataset.room; renderAppliances(); return; }
+    const roomButton = event.target.closest('button[data-room-id]');
+    if (roomButton && ui.status) { ui.selectedRoomId = Number(roomButton.dataset.roomId); renderAppliances(); return; }
     const button = event.target.closest('button[data-action]');
     if (!button || ui.busy) return;
     const action = button.dataset.action;
@@ -377,7 +440,7 @@ function bindEvents() {
     if (action === 'power' || action === 'priority') handleCardAction(action, id, button);
     else if (action === 'reset') {
       if (confirm('確定要重置？這會清除所有模擬資料、房間與電器修改，以及全部決策紀錄。')) {
-        ui.roomFilter = 'all';
+        ui.selectedRoomId = null;
         void mutate('/simulation/reset', { method: 'POST' }, '模擬已重置為初始狀態', true);
         $('sim-temperature').dataset.initialized = '';
         $('sim-power-limit').dataset.initialized = '';
