@@ -7,7 +7,7 @@ const REFRESH_INTERVAL = 2000;
 const ui = {
   status: null, decisions: [], selectedRoomId: null, ruleFilter: 'all', busy: false,
   page: 'dashboard', healthOk: false, statusError: '', decisionError: '',
-  applianceSelectSignature: '', roomSelectSignature: '', toastTimer: null,
+  applianceSelectSignature: '', roomSelectSignature: '', toastTimer: null, selectedApplianceId: null,
 };
 
 const NAME_ZH = {
@@ -50,7 +50,8 @@ async function request(path, options = {}) {
   if (response.status === 204) return null;
   const data = await response.json().catch(() => null);
   if (!response.ok) {
-    const message = typeof data?.message === 'string' ? data.message : `請求失敗（HTTP ${response.status}）`;
+    const rawMessage = typeof data?.message === 'string' ? data.message : `請求失敗（HTTP ${response.status}）`;
+    const message = /^Cannot (GET|PUT|POST|PATCH|DELETE) /i.test(rawMessage) ? '伺服器目前沒有提供這項功能，請確認已整合並啟動最新後端。' : rawMessage;
     const details = data?.details;
     const shortage = details && typeof details === 'object' && !Array.isArray(details) ? (details.shortageWatts ?? details.shortage ?? details.missingWatts ?? details.shortfallWatts) : undefined;
     const detail = Number.isFinite(Number(shortage)) && shortage !== undefined ? `（電力不足 ${number(shortage)} W）` : Array.isArray(details) ? `：${details.join('、')}` : typeof details === 'string' ? `：${details}` : '';
@@ -194,7 +195,7 @@ function iconFor(appliance) {
   return 'generic';
 }
 // The backend exposes rooms, not room coordinates. We draw a stable illustrative
-// floor plan and place EVERY real room by id; "Living Room A/B" stay distinct.
+// floor plan for real rooms (except test room); "Living Room A/B" stay distinct.
 function roomType(room) {
   const name = String(room?.name || '').toLowerCase();
   if (name.includes('living') || name.includes('客廳')) return 'living';
@@ -208,6 +209,15 @@ function roomSortValue(room) {
   const type = roomType(room);
   const variant = /(?:\ba\b|１|1|一)$/.test(name) ? 0 : /(?:\bb\b|２|2|二)$/.test(name) ? 1 : 2;
   return ({ living: 0, kitchen: 2, bedroom: 3, bathroom: 5, other: 6 }[type] ?? 6) * 10 + (type === 'living' || type === 'bedroom' ? variant : 0);
+}
+// Keep test rooms in the backend for admin cleanup, but do not put them on
+// the interactive home map. Only the exact room name 'test room' (ignoring
+// case, spaces, underscores and hyphens) is excluded; real added rooms remain.
+function isTestRoom(room) {
+  return /^test[\s_-]*room$/i.test(String(room?.name || '').trim());
+}
+function mapRooms() {
+  return orderedRooms((ui.status?.rooms || []).filter((room) => !isTestRoom(room)));
 }
 function orderedRooms(rooms) {
   return [...rooms].sort((a, b) => roomSortValue(a) - roomSortValue(b) || a.id - b.id);
@@ -225,91 +235,121 @@ function roomHealth(appliances) {
 function roomHealthLabel(health) {
   return ({ faulted: '需要處理', delayed: '正在調度', reduced: '已降低功率', on: '供電正常', off: '目前待機' })[health] || '目前待機';
 }
-function roomFurniture(type) {
-  // Furniture is deliberately built with CSS shapes rather than uploaded images.
-  if (type === 'living') return '<div class="floor-furniture"><span class="f-sofa"><i></i><i></i></span><span class="f-table"></span><span class="f-plant"></span></div>';
-  if (type === 'bedroom') return '<div class="floor-furniture"><span class="f-bed"><i></i><i></i></span><span class="f-nightstand"></span><span class="f-rug"></span></div>';
-  if (type === 'kitchen') return '<div class="floor-furniture"><span class="f-counter"></span><span class="f-sink"></span><span class="f-stove"><i></i><i></i></span></div>';
-  if (type === 'bathroom') return '<div class="floor-furniture"><span class="f-tub"></span><span class="f-basin"></span><span class="f-bathmat"></span></div>';
-  return '<div class="floor-furniture"><span class="f-extra"><i></i></span><span class="f-plant"></span></div>';
-}
-function mapTile(room, index) {
-  const type = roomType(room);
-  const appliances = roomAppliances(room.id);
-  const power = appliances.reduce((total,a) => total + (Number(a.currentPower) || 0), 0);
-  const health = roomHealth(appliances);
-  const selected = ui.selectedRoomId === room.id;
-  const tags = appliances.length ? appliances.slice(0,3).map((item) => `<span class="map-appliance-label ${safe(item.state)}"><i aria-hidden="true"></i>${safe(friendlyName(item.name))}</span>`).join('') + (appliances.length > 3 ? `<span class="map-more">+${appliances.length - 3}</span>` : '') : '<span class="map-no-device">尚未配置電器</span>';
-  return `<button type="button" class="map-room type-${type} ${selected ? 'selected' : ''} state-${health}" data-room-id="${room.id}" aria-pressed="${selected}" aria-label="${safe(friendlyRoom(room.name))}，${number(power)} 瓦，${appliances.length} 台電器，${roomHealthLabel(health)}">
-      <div class="map-room-top"><span class="room-sequence">${String(index + 1).padStart(2,'0')}</span><span class="map-room-signal signal-${health}"><i></i>${roomHealthLabel(health)}</span></div>
-      <strong class="map-room-title">${safe(friendlyRoom(room.name))}</strong>
-      <div class="map-room-power">${number(power)} <small>W</small></div>
-      ${roomFurniture(type)}
-      <div class="map-appliance-tags">${tags}</div>
-      <div class="map-room-bottom"><span>${appliances.length} 台電器</span><span class="map-enter">查看詳情 <span aria-hidden="true">↗</span></span></div>
-    </button>`;
-}
 function applianceRank(appliance) {
-  const name = String(appliance.name || '').toLowerCase();
-  if (name.includes('air conditioner')) return 1;
-  if (name.includes('refrigerator')) return 2;
-  if (name.includes('light')) return 3;
-  if (name.includes('washing machine')) return 4;
-  if (name.includes('water heater')) return 5;
-  if (name.includes('oven')) return 6;
-  return 100 + appliance.id;
+  return ({ac:1,fridge:2,light:3,washer:4,heater:5,oven:6,generic:50}[iconFor(appliance)] || 50) * 100 + (Number(appliance.id) || 0);
 }
-function applianceCard(item) {
+
+// Furnishings are custom inline SVG, not a static screenshot. Appliances remain real HTML buttons.
+function furnitureArtwork(type, variant = 0) {
+  const decor = `<ellipse cx="270" cy="182" rx="31" ry="22" fill="#89a96e" opacity=".22"/><g transform="translate(277 186)"><rect x="-9" y="5" width="18" height="13" rx="3" fill="#b47d56"/><path d="M0 7V-31M0-19Q-24-37-29-12Q-13-3 0-11M0-14Q19-38 29-18Q23-5 0-7" fill="#87a96b" stroke="#6b8758" stroke-width="2.5"/></g>`;
+  const svgStart = `<svg class="room-art" viewBox="0 0 320 230" preserveAspectRatio="xMidYMid meet" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs><filter id="furniture-shadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#6c533e" flood-opacity=".20"/></filter></defs>`;
+  if (type === 'living') return svgStart + `
+    <ellipse cx="167" cy="140" rx="93" ry="53" fill="#f6ddaf" stroke="#dfc69f" stroke-width="4" opacity=".86"/>
+    <g filter="url(#furniture-shadow)"><rect x="73" y="77" width="172" height="83" rx="23" fill="#71986b" stroke="#567750" stroke-width="5"/><rect x="84" y="77" width="150" height="45" rx="14" fill="#a9c59b"/><rect x="69" y="101" width="26" height="61" rx="13" fill="#769b73"/><rect x="224" y="101" width="26" height="61" rx="13" fill="#769b73"/><rect x="96" y="94" width="53" height="38" rx="12" fill="#e5c78f"/><rect x="158" y="94" width="50" height="38" rx="12" fill="#f6d7bb"/></g>
+    <g filter="url(#furniture-shadow)"><ellipse cx="158" cy="180" rx="53" ry="26" fill="#b27b51"/><ellipse cx="158" cy="172" rx="53" ry="26" fill="#e8c093"/><circle cx="149" cy="172" r="8" fill="#f7f1e6"/><rect x="164" y="166" width="16" height="10" rx="2" fill="#65916f"/></g>
+    <g><rect x="21" y="58" width="34" height="86" rx="7" fill="#826a59"/><rect x="26" y="64" width="24" height="65" rx="4" fill="#2f4846"/><rect x="30" y="67" width="16" height="53" rx="2" fill="#638c83"/></g>
+    <g transform="translate(273 74)"><ellipse cy="15" rx="23" ry="15" fill="#b1caa2"/><path d="M0 15V-30" stroke="#7a9065" stroke-width="4"/><path d="M0-19c-24-12-27-21-12-25 15-3 21 12 12 25M0-12c17-23 28-23 25-12-4 14-17 18-25 12" fill="#92b174"/></g>
+    ${decor}</svg>`;
+  if (type === 'bedroom') return svgStart + `
+    <ellipse cx="168" cy="157" rx="113" ry="52" fill="#f2d2b1" opacity=".73"/>
+    <g filter="url(#furniture-shadow)"><rect x="91" y="51" width="133" height="153" rx="16" fill="#b58766" stroke="#967058" stroke-width="6"/><rect x="105" y="62" width="107" height="132" rx="12" fill="#fff3e8"/><rect x="108" y="118" width="101" height="72" rx="5" fill="${variant ? '#eabcb1' : '#a8c594'}"/><path d="M108 129h101m-101 20h101m-101 21h101" stroke="#fff4db" stroke-width="5" opacity=".66"/><rect x="110" y="67" width="44" height="34" rx="12" fill="#fff9ed"/><rect x="160" y="67" width="44" height="34" rx="12" fill="#fff9ed"/></g>
+    <rect x="29" y="94" width="39" height="56" rx="7" fill="#d0ad83" stroke="#a98059" stroke-width="3"/><circle cx="49" cy="119" r="5" fill="#f7ecb9"/><path d="M47 94V68" stroke="#aa805d" stroke-width="4"/><path d="M32 74c3-32 29-32 33 0z" fill="#f8dc9c" stroke="#bd9568" stroke-width="3"/>
+    <rect x="244" y="89" width="35" height="55" rx="5" fill="#cfaa7d"/><rect x="249" y="99" width="25" height="8" rx="4" fill="#f1d19f"/><rect x="249" y="117" width="25" height="8" rx="4" fill="#f1d19f"/>${decor}</svg>`;
+  if (type === 'kitchen') return svgStart + `
+    <g filter="url(#furniture-shadow)"><rect x="23" y="48" width="76" height="92" rx="8" fill="#d7d5c5" stroke="#a5afa5" stroke-width="5"/><path d="M27 93h68" stroke="#a5afa5" stroke-width="4"/><rect x="113" y="41" width="181" height="73" rx="8" fill="#e1b68e" stroke="#bd8b64" stroke-width="4"/><rect x="121" y="48" width="165" height="18" rx="5" fill="#f5dcc0"/><rect x="128" y="71" width="55" height="34" rx="5" fill="#4d6466"/><rect x="134" y="78" width="43" height="22" rx="2" fill="#9fc3bb"/><rect x="195" y="72" width="86" height="35" rx="6" fill="#eed5b7"/><circle cx="219" cy="86" r="10" fill="#7d8b77"/><circle cx="254" cy="86" r="10" fill="#7d8b77"/></g>
+    <ellipse cx="190" cy="168" rx="81" ry="51" fill="#f0d6aa"/><rect x="137" y="141" width="104" height="66" rx="12" fill="#b87b58" stroke="#956044" stroke-width="5"/><rect x="144" y="147" width="90" height="54" rx="8" fill="#f3d9b8"/><path d="M144 174h90m-45-27v54" stroke="#fffaf0" stroke-width="5"/><rect x="160" y="126" width="55" height="17" rx="6" fill="#a57851"/><rect x="160" y="204" width="55" height="16" rx="6" fill="#a57851"/><circle cx="190" cy="172" r="14" fill="#fdf3e1"/><circle cx="186" cy="172" r="6" fill="#e4b863"/>${decor}</svg>`;
+  if (type === 'bathroom') return svgStart + `
+    <g filter="url(#furniture-shadow)"><rect x="34" y="44" width="146" height="95" rx="34" fill="#c4dcd7" stroke="#88b3b2" stroke-width="5"/><rect x="45" y="54" width="124" height="73" rx="29" fill="#f9fffa"/><circle cx="157" cy="85" r="8" fill="none" stroke="#9ebcb8" stroke-width="4"/></g>
+    <rect x="211" y="43" width="66" height="64" rx="8" fill="#c8d5d1" stroke="#9db9b5" stroke-width="4"/><rect x="222" y="54" width="45" height="41" rx="20" fill="#f5fbf9"/>
+    <g><rect x="45" y="166" width="60" height="33" rx="16" fill="#fff9f0" stroke="#b9bdb7" stroke-width="5"/><path d="M75 168v-17" stroke="#b9bdb7" stroke-width="5"/></g>
+    <rect x="137" y="156" width="59" height="55" rx="11" fill="#f4d9c9" stroke="#e6bba3" stroke-width="3"/><rect x="211" y="152" width="43" height="66" rx="7" fill="#d0d5cf" stroke="#a3b2a9" stroke-width="4"/><circle cx="231" cy="185" r="17" fill="#fafafa" stroke="#a2b3ad" stroke-width="4"/>${decor}</svg>`;
+  return svgStart + `
+    <ellipse cx="164" cy="161" rx="103" ry="45" fill="#e7d0bc"/><rect x="70" y="60" width="174" height="70" rx="9" fill="#be9675" stroke="#9f7d5d" stroke-width="5"/><rect x="77" y="67" width="160" height="18" rx="5" fill="#f6dec3"/><rect x="108" y="92" width="86" height="60" rx="10" fill="#c8d7d5" stroke="#94abaa" stroke-width="5"/><circle cx="152" cy="121" r="21" fill="#fbf7f0" stroke="#839b9c" stroke-width="5"/><rect x="45" y="165" width="51" height="48" rx="6" fill="#d0aa80"/><rect x="223" y="163" width="48" height="49" rx="6" fill="#e1b38a"/>${decor}</svg>`;
+}
+
+const DOT_SLOTS = [
+  {x:20,y:43},{x:76,y:42},{x:49,y:77},{x:83,y:76},{x:15,y:75},{x:56,y:45},
+  {x:35,y:60},{x:63,y:60},{x:38,y:30},{x:63,y:30}
+];
+function deviceSlot(item, index) {
   const icon = iconFor(item);
-  const editablePriority = item.adjustment !== 'none';
-  const isPriority = item.priorityOrder !== null;
-  const faulted = item.state === 'faulted';
-  const stateLabel = STATE_ZH[item.state] || item.state;
-  return `<article class="appliance-card ${faulted ? 'is-faulted' : ''}">
-    <div class="device-art ${icon === 'generic' ? 'generic' : ''}" aria-hidden="true"><svg viewBox="0 0 48 48">${ICONS[icon]}</svg></div>
-    <div class="device-info"><h3 class="device-name">${safe(friendlyName(item.name))}${isPriority ? '<span class="priority-mini">優先</span>' : ''}</h3>
-      <p class="device-location">位置：${safe(roomName(item.roomId))}</p><p class="device-power">目前耗電：<strong>${number(item.currentPower)} W</strong>${item.state === 'reduced' ? ` <span>／額定 ${number(item.ratedPower)} W</span>` : ''}</p>
-      ${item.reason ? `<p class="device-reason">${safe(item.reason)}</p>` : ''}</div>
-    <div class="device-actions"><span class="state-pill ${safe(item.state)}">${safe(stateLabel)}</span>
-      <div class="device-buttons"><button type="button" class="mini-button" data-action="power" data-id="${item.id}" data-on="${!item.requestedOn}" ${ui.busy || faulted ? 'disabled' : ''}>${item.requestedOn ? '關閉' : '開啟'}</button>
-      ${editablePriority ? `<button type="button" class="mini-button priority ${isPriority ? 'selected' : ''}" data-action="priority" data-id="${item.id}" data-enabled="${!isPriority}" ${ui.busy || faulted ? 'disabled' : ''}>${isPriority ? '取消優先' : '設為優先'}</button>` : ''}</div></div>
+  const preferred = {ac:{x:48,y:27},light:{x:83,y:33},fridge:{x:20,y:46},oven:{x:76,y:46},washer:{x:70,y:63},heater:{x:78,y:27}}[icon];
+  if (preferred && index < 3) return preferred;
+  return DOT_SLOTS[index % DOT_SLOTS.length];
+}
+function mapDevice(item, index) {
+  const icon = iconFor(item);
+  const slot = deviceSlot(item,index);
+  const stateText = STATE_ZH[item.state] || item.state;
+  const current = Number(item.currentPower) || 0;
+  const active = ui.selectedApplianceId === item.id;
+  return `<button type="button" class="map-device state-${safe(item.state)} ${active ? 'chosen' : ''}" style="--x:${slot.x}%;--y:${slot.y}%;--layer:${index+1}" data-open-device="${item.id}" aria-label="查看${safe(friendlyName(item.name))}，目前耗電${number(current)}瓦，${safe(stateText)}" title="${safe(friendlyName(item.name))} · ${number(current)} W · ${safe(stateText)}"><span class="map-device-ring"><svg viewBox="0 0 48 48" aria-hidden="true">${ICONS[icon]}</svg><i class="map-device-status"></i></span><span class="map-device-caption">${safe(friendlyName(item.name))}<small>${number(current)} W</small></span></button>`;
+}
+function artRoom(room, index) {
+  const appliances = roomAppliances(room.id);
+  const type = roomType(room);
+  const power = appliances.reduce((sum,a) => sum + (Number(a.currentPower)||0),0);
+  const state = roomHealth(appliances);
+  const label = roomHealthLabel(state);
+  const selected = ui.selectedRoomId === room.id;
+  return `<article class="art-room type-${type} state-${state} ${selected ? 'selected' : ''}" data-room-ref="${room.id}">
+    <div class="room-wall-top"></div><div class="room-wall-left"></div>
+    <button class="art-room-title" type="button" data-room-id="${room.id}" aria-pressed="${selected}" aria-label="選擇${safe(friendlyRoom(room.name))}"><span class="room-title-dot"></span>${safe(friendlyRoom(room.name))}</button>
+    <div class="art-room-state" title="${safe(label)}"><i></i>${safe(label)}</div>
+    <div class="room-scene">${furnitureArtwork(type,index%2)}</div>
+    <div class="room-device-layer">${appliances.map(mapDevice).join('')}</div>
+    <div class="room-power-meter"><strong>${number(power)} W</strong><span>${appliances.length} 台電器</span></div>
+    ${!appliances.length ? '<span class="no-room-device">尚未配置電器</span>' : ''}
   </article>`;
+}
+function roomMini(item) {
+  const stateText = STATE_ZH[item.state] || item.state;
+  return `<button type="button" class="room-mini-device" data-open-device="${item.id}" aria-label="查看${safe(friendlyName(item.name))}用電資訊"><span class="mini-device-icon"><svg viewBox="0 0 48 48">${ICONS[iconFor(item)]}</svg></span><span><strong>${safe(friendlyName(item.name))}</strong><small>${number(item.currentPower)} W · ${safe(stateText)}</small></span><span class="mini-go">↗</span></button>`;
+}
+function renderDevicePopover() {
+  const pop = $('device-popover');
+  const item = ui.status?.appliances.find(a => a.id === ui.selectedApplianceId);
+  if (!item) {pop.hidden=true;pop.innerHTML='';return;}
+  const priority = item.priorityOrder !== null && item.priorityOrder !== undefined;
+  const faulted = item.state === 'faulted';
+  const enabledPriority = item.adjustment !== 'none';
+  const icon = iconFor(item);
+  pop.hidden=false;
+  pop.innerHTML = `<div class="popover-title"><span class="popover-icon"><svg viewBox="0 0 48 48" aria-hidden="true">${ICONS[icon]}</svg></span><div><span class="popover-subtitle">APPLIANCE DETAILS</span><h3>${safe(friendlyName(item.name))}</h3></div><button type="button" class="popover-close" data-close-device aria-label="關閉電器資訊">×</button></div>
+    <div class="popover-info"><div><span>目前耗電量</span><strong>${number(item.currentPower)} W</strong></div><div><span>額定功率</span><strong>${number(item.ratedPower)} W</strong></div><div><span>目前狀態</span><strong class="popover-state state-${safe(item.state)}">${safe(STATE_ZH[item.state] || item.state)}</strong></div><div><span>所在房間</span><strong>${safe(roomName(item.roomId))}</strong></div><div><span>使用者要求</span><strong>${item.requestedOn ? '開啟' : '關閉'}</strong></div><div><span>優先供電</span><strong>${priority ? '已設定優先' : '未設定'}</strong></div></div>
+    ${item.reason ? `<div class="popover-reason"><strong>系統說明</strong><p>${safe(item.reason)}</p></div>` : ''}
+    <div class="popover-buttons"><button class="button ${item.requestedOn ? 'secondary' : 'primary'}" type="button" data-action="power" data-id="${item.id}" data-on="${!item.requestedOn}" ${ui.busy || faulted ? 'disabled' : ''}>${item.requestedOn ? '關閉電器' : '開啟電器'}</button>${enabledPriority ? `<button class="button priority-button ${priority ? 'priority-on' : ''}" type="button" data-action="priority" data-id="${item.id}" data-enabled="${!priority}" ${ui.busy || faulted ? 'disabled' : ''}>${priority ? '★ 取消優先' : '☆ 設為優先'}</button>` : ''}</div>${faulted ? '<p class="popover-footnote">電器目前故障，請到「模擬測試」修復後再開啟。</p>' : ''}`;
 }
 function renderAppliances() {
   if (!ui.status) return;
-  const rooms = orderedRooms(ui.status.rooms);
+  const rooms = mapRooms();
+  const visibleRoomIds = new Set(rooms.map((room) => room.id));
+  const visibleAppliances = ui.status.appliances.filter((item) => visibleRoomIds.has(item.roomId));
   $('map-room-count').textContent = `${rooms.length} 個房間`;
-  $('appliance-count').textContent = `${ui.status.appliances.length} 台電器`;
-  if (rooms.length === 0) {
-    $('house-map').innerHTML = '<p class="empty-state map-loading">尚無房間。請前往系統設定新增房間。</p>';
-    $('room-detail').innerHTML = '<div class="detail-loading"><p>目前沒有可查看的房間</p><a href="#settings" class="button secondary">前往系統設定</a></div>';
-    ui.selectedRoomId = null;
+  $('appliance-count').textContent = `${visibleAppliances.length} 台電器`;
+  if (!rooms.length) {
+    $('house-map').innerHTML = '<div class="map-loading">目前沒有房間，請前往「系統設定」新增。</div>';
+    $('room-detail').innerHTML = '<div class="detail-loading">尚未建立房間</div>';
+    ui.selectedRoomId=null;
+    ui.selectedApplianceId=null;
+    renderDevicePopover();
     return;
   }
-  if (!rooms.some((room) => room.id === ui.selectedRoomId)) {
-    const firstOccupied = rooms.find((room) => roomAppliances(room.id).length > 0);
-    ui.selectedRoomId = (firstOccupied || rooms[0]).id;
+  if (!rooms.some(r => r.id === ui.selectedRoomId)) ui.selectedRoomId = rooms[0].id;
+  if (ui.selectedApplianceId && !visibleAppliances.some(a => a.id === ui.selectedApplianceId)) ui.selectedApplianceId=null;
+  const signature=rooms.map(r => `${r.id}:${r.name}`).join('|') + '||' + visibleAppliances.map(a => `${a.id}:${a.name}:${a.roomId}:${a.state}:${a.currentPower}:${a.requestedOn}:${a.priorityOrder}:${a.reason||''}`).join('|');
+  const sceneSignature = `${signature}#${ui.selectedRoomId}#${ui.selectedApplianceId}`;
+  if (ui.mapSignature !== sceneSignature) {
+    ui.mapSignature = sceneSignature;
+    const cls = rooms.length <= 6 ? 'rooms-six' : rooms.length === 7 ? 'rooms-seven' : 'rooms-many';
+    $('house-map').className = `illustrated-house ${cls}`;
+    $('house-map').innerHTML = rooms.map(artRoom).join('');
   }
-  const signature = rooms.map((r) => `${r.id}:${r.name}`).join('|') + '||' + ui.status.appliances.map((a) => `${a.id}:${a.roomId}:${a.state}:${a.currentPower}:${a.requestedOn}:${a.priorityOrder}:${a.ratedPower}:${a.reason || ''}`).join('|');
-  // Avoid rebuilding the floorplan every 2 seconds if the data and selection are unchanged.
-  const mapSignature = `${signature}#${ui.selectedRoomId}#${ui.busy}`;
-  if (ui.mapSignature !== mapSignature) {
-    ui.mapSignature = mapSignature;
-    $('house-map').innerHTML = rooms.map(mapTile).join('');
-  }
-  if (ui.detailSignature === mapSignature) return;
-  ui.detailSignature = mapSignature;
-  const room = rooms.find((item) => item.id === ui.selectedRoomId);
+  const room = rooms.find(r => r.id === ui.selectedRoomId);
   const appliances = roomAppliances(room.id);
-  const power = appliances.reduce((total,item) => total + (Number(item.currentPower) || 0), 0);
-  const health = roomHealth(appliances);
-  $('room-detail').innerHTML = `<div class="detail-head"><span class="eyebrow">ROOM DETAILS / ${String(room.id).padStart(2,'0')}</span><span class="detail-active-indicator ${health}"><i></i>${roomHealthLabel(health)}</span></div>
-    <h3 class="detail-title">${safe(friendlyRoom(room.name))}</h3>
-    <p class="detail-description">這個房間的用電與電器狀態</p>
-    <div class="detail-stats"><div><span>房間目前耗電</span><strong>${number(power)} <small>W</small></strong></div><div><span>房內電器</span><strong>${appliances.length} <small>台</small></strong></div></div>
-    <div class="detail-divider"><span>電器清單</span><span>${appliances.length} ITEMS</span></div>
-    <div class="room-device-list">${appliances.length ? appliances.map(applianceCard).join('') : '<div class="room-empty"><span aria-hidden="true">⌂</span><strong>這個房間還沒有電器</strong><p>可以在系統設定中將電器配置到這裡。</p><a href="#settings" class="button secondary">管理房間與電器</a></div>'}</div>
-    <div class="detail-bottom-note">由系統規則自動調整的電器，會顯示實際狀態與調整原因。</div>`;
+  const power = appliances.reduce((sum,a) => sum + (Number(a.currentPower)||0),0);
+  $('room-detail').innerHTML=`<div class="rail-heading"><h2><span>⌂</span> ${safe(friendlyRoom(room.name))}</h2><span class="room-count-label">${appliances.length} 台</span></div><p class="rail-room-sub">這個房間的電器與即時用電</p><div class="room-total"><span>房間耗電量</span><strong>${number(power)} W</strong></div><div class="room-mini-list">${appliances.length ? appliances.map(roomMini).join('') : '<div class="room-no-items">這個房間還沒有電器。<br>可到「系統設定」新增。</div>'}</div>`;
+  renderDevicePopover();
 }
 
 function renderDecisions() {
@@ -430,9 +470,18 @@ function manageRowAction(action, id) {
 
 function bindEvents() {
   window.addEventListener('hashchange', setPageFromHash);
+  document.addEventListener('keydown', (event)=>{if(event.key==='Escape' && ui.selectedApplianceId!==null){ui.selectedApplianceId=null;renderAppliances();}});
   document.addEventListener('click', (event) => {
+    if (event.target.closest('[data-close-device]')) { ui.selectedApplianceId=null; renderAppliances(); return; }
+    const applianceButton = event.target.closest('[data-open-device]');
+    if (applianceButton && ui.status) {
+      const id=Number(applianceButton.dataset.openDevice);
+      const appliance=ui.status.appliances.find(a=>a.id===id);
+      if (appliance) {ui.selectedApplianceId=id;ui.selectedRoomId=appliance.roomId;renderAppliances();}
+      return;
+    }
     const roomButton = event.target.closest('button[data-room-id]');
-    if (roomButton && ui.status) { ui.selectedRoomId = Number(roomButton.dataset.roomId); renderAppliances(); return; }
+    if (roomButton && ui.status) { ui.selectedRoomId = Number(roomButton.dataset.roomId); ui.selectedApplianceId=null; renderAppliances(); return; }
     const button = event.target.closest('button[data-action]');
     if (!button || ui.busy) return;
     const action = button.dataset.action;
