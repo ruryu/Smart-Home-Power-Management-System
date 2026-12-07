@@ -2,90 +2,94 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f6f3ec">
-  <meta name="description" content="智慧家庭電力管理系統：以互動房屋地圖查看房間、電器、即時功率與系統決策。">
-  <title>智慧家庭電力管理系統 | 居家用電</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f5f1e9">
+  <meta name="description" content="走進智慧家庭，直接查看與控制家中每一台電器。">
+  <title>我的智慧家庭｜家園</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script defer src="/app.js"></script>
 </head>
 <body>
-  <header class="site-header">
-    <div class="header-inner">
-      <a class="brand" href="#dashboard" aria-label="智慧家庭電力管理系統首頁">
-        <span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 15 12-11 12 11v12H4V15Z"/><path d="M12 27v-9h8v9"/><path d="M24 7V4"/></svg></span>
-        <span class="brand-text">智慧家庭<span class="brand-sub">電力管理系統</span></span>
-      </a>
-      <nav class="main-nav" aria-label="主要導覽">
-        <a class="nav-link" data-page="dashboard" href="#dashboard">首頁</a>
-        <a class="nav-link" data-page="simulation" href="#simulation">模擬測試</a>
-        <a class="nav-link" data-page="decisions" href="#decisions">決策紀錄</a>
-        <a class="nav-link" data-page="settings" href="#settings">系統設定</a>
-      </nav>
-      <div id="connection" class="connection" role="status" aria-live="polite"><span class="connection-dot"></span><span id="connection-label">連線檢查中</span></div>
-    </div>
-  </header>
-
-  <main class="page-shell">
-    <section id="dashboard" class="page game-page" aria-label="家庭互動地圖">
-      <div class="world-topline"><div><span class="eyebrow">WELCOME HOME · SMART ENERGY</span><h1>歡迎回家，今天也一起照顧用電。</h1><p>走進房間、點選電器，看看家裡每一瓦電去了哪裡。</p></div><div class="world-top-actions"><span class="world-online"><i></i> 即時同步</span><span id="map-room-count">— 個房間</span><span id="appliance-count">— 台電器</span></div></div>
-      <section id="warnings-section" class="warnings-section hidden" aria-label="系統提醒"><div class="warnings-title"><span class="warning-mark">!</span> 系統提醒</div><ul id="warnings-list"></ul></section>
-      <div class="game-layout">
-        <aside class="game-sidebar" aria-label="家中功能選單">
-          <div class="sidebar-house" aria-hidden="true">
-            <svg viewBox="0 0 230 160" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="sky" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#e0edd6"/><stop offset="1" stop-color="#f9f0d8"/></linearGradient></defs><rect width="230" height="160" rx="20" fill="url(#sky)"/><circle cx="185" cy="34" r="19" fill="#fff5bd"/><ellipse cx="114" cy="143" rx="115" ry="25" fill="#acd09a"/><path d="M53 74 111 21 169 74v65H53z" fill="#fff5e8" stroke="#c58e66" stroke-width="5"/><path d="m42 76 70-61 69 61" fill="none" stroke="#ac6545" stroke-width="10" stroke-linejoin="round"/><rect x="98" y="92" width="30" height="48" rx="14" fill="#c38c65"/><circle cx="120" cy="117" r="2.5" fill="#fef3c7"/><rect x="66" y="88" width="22" height="22" rx="5" fill="#a8d9e6" stroke="#c58e66" stroke-width="4"/><rect x="141" y="88" width="22" height="22" rx="5" fill="#a8d9e6" stroke="#c58e66" stroke-width="4"/><path d="M111 18V5" stroke="#678a53" stroke-width="5"/><ellipse cx="103" cy="8" rx="11" ry="6" fill="#80aa58" transform="rotate(-20 103 8)"/><ellipse cx="10" cy="130" rx="24" ry="30" fill="#79a66c"/><ellipse cx="211" cy="122" rx="27" ry="39" fill="#79a66c"/><circle cx="190" cy="135" r="6" fill="#f4b4ab"/><circle cx="26" cy="145" r="5" fill="#efca67"/></svg>
+  <div class="app-shell">
+    <main class="viewport">
+      <section class="scene-wrap" id="scene-wrap" aria-label="智慧家庭互動俯視圖">
+        <div class="map-scroll" id="map-scroll">
+          <div id="map-scale" class="map-scale">
+            <svg id="home-svg" class="home-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1490 860" role="img" aria-label="可點選電器的家庭俯視地圖">
+              <rect width="1490" height="860" fill="#d8e9c5"/>
+            </svg>
           </div>
-          <div class="sidebar-kicker">MY LITTLE HOME</div>
-          <a class="side-link active" href="#dashboard"><span class="side-icon">⌂</span> 家中地圖</a>
-          <a class="side-link" href="#simulation"><span class="side-icon">⚡</span> 模擬測試</a>
-          <a class="side-link" href="#decisions"><span class="side-icon">▤</span> 決策紀錄</a>
-          <a class="side-link" href="#settings"><span class="side-icon">⚙</span> 房間與電器設定</a>
-          <div class="sidebar-cozy-note"><span class="cozy-note-icon">✿</span><strong>小小節能提醒</strong><p>點選地圖上的電器，即可查看實際耗電與控制開關。</p></div>
-          <div class="sidebar-pet" aria-hidden="true"><span>ᓚᘏᗢ</span><small>今天也要舒舒服服</small></div>
-        </aside>
-        <div class="world-center">
-          <div class="map-titlebar"><div><span class="map-title-icon">⌂</span><strong>我們的家 · 互動平面圖</strong><small>選擇電器查看詳情</small></div><div class="map-live-pill"><i></i> 即時用電</div></div>
-          <div class="garden-world" id="garden-world">
-            <span class="mobile-pan-tip">↔ 左右滑動探索家裡的每個房間</span><div class="garden-sun" aria-hidden="true"></div><div class="garden-leaf garden-leaf-a" aria-hidden="true">✿</div><div class="garden-leaf garden-leaf-b" aria-hidden="true">✿</div>
-            <div id="house-map" class="illustrated-house" role="group" aria-label="所有房間與可點選的電器"><div class="map-loading">正在準備你的家…</div></div>
-            <div class="front-garden" aria-hidden="true"><span class="garden-tree g1">🌿</span><span class="garden-flower">❀ ✿ ❀ ✿ ❀</span><span class="garden-path">⌂</span><span class="garden-flower">✿ ❀ ✿ ❀</span><span class="garden-tree g2">🌿</span></div>
-            <div id="device-popover" class="device-popover" role="dialog" aria-modal="false" aria-label="電器資訊" hidden></div>
-          </div>
-          <div class="map-bottomline"><span><i class="legend-status on"></i> 正常</span><span><i class="legend-status delayed"></i> 延後</span><span><i class="legend-status reduced"></i> 降載</span><span><i class="legend-status faulted"></i> 故障</span><small>這是示意平面配置，房間與用電狀態取自後端。</small></div>
         </div>
-        <aside class="game-rail" aria-label="用電與房間摘要">
-          <section class="rail-card stats-rail"><div class="rail-heading"><h2><span>⚡</span> 系統總覽</h2><span class="rail-connected"><i></i> 即時狀態</span></div>
-            <div class="rail-primary-reading"><span>目前總耗電量</span><div><strong id="total-power">—</strong><small> W</small></div><p>上限 <span id="power-limit">—</span> W</p><div class="meter"><div id="power-bar" class="meter-fill"></div></div><div class="meter-caption"><span>負載比例</span><span id="power-percent">—</span></div></div>
-            <div class="rail-metrics"><div><span>剩餘可用</span><strong id="remaining-power">— W</strong></div><div><span>室內溫度</span><strong id="indoor-temp">—°C</strong><small id="temp-note">舒適門檻 —°C</small></div><div><span>運作中電器</span><strong id="running-count">— / —</strong></div></div><div id="overall-badge" class="overall-badge">載入狀態中</div>
-          </section>
-          <section class="rail-card room-rail" aria-label="選取房間詳情"><div id="room-detail"><div class="detail-loading">選擇房間查看家電</div></div></section>
-          <section class="rail-card activity-rail"><div class="rail-heading"><h2><span>▤</span> 最近決策</h2><a href="#decisions" class="text-link">查看全部 ↗</a></div><div id="recent-decisions" class="rail-activity"><p class="empty-subtle">正在載入決策紀錄…</p></div></section>
-        </aside>
-      </div>
-    </section>
 
-    <section id="simulation" class="page" hidden aria-labelledby="simulation-title">
-      <div class="page-lead"><span class="eyebrow">SIMULATION LAB</span><h1 id="simulation-title">模擬測試</h1><p>調整環境條件，觀察後端如何執行超載調整、舒適保護與故障處理規則。</p></div>
-      <div class="sim-overview"><div><span>目前用電上限</span><strong id="sim-limit">— W</strong></div><div><span>室內溫度</span><strong id="sim-temp">—°C</strong></div><div><span>舒適保護</span><strong id="sim-comfort">—</strong></div><div><span>超載狀態</span><strong id="sim-overload">—</strong></div></div>
-      <div class="tools-grid">
-        <section class="tool-card"><div class="tool-number">01 / TEMPERATURE</div><h2>調整室內溫度</h2><p>高於舒適門檻時，系統將保護冷氣，不進行降載。</p><form id="temperature-form"><label for="sim-temperature">室溫（°C）</label><div class="form-inline"><input id="sim-temperature" name="indoorTemperature" type="number" step="0.5" required placeholder="例如 30"><button class="button primary" type="submit">套用溫度</button></div></form></section>
-        <section class="tool-card"><div class="tool-number">02 / POWER LIMIT</div><h2>調整電力上限</h2><p>降低可用功率，測試 B1 超載處理與 B2 自動恢復。</p><form id="limit-form"><label for="sim-power-limit">用電上限（W）</label><div class="form-inline"><input id="sim-power-limit" name="powerLimit" type="number" min="1" step="1" required placeholder="例如 3500"><button class="button primary" type="submit">套用上限</button></div></form></section>
-        <section class="tool-card"><div class="tool-number">03 / FAULT TEST</div><h2>模擬電器用電異常</h2><p>回報功率超過額定功率的 150% 時，後端將電器標為故障。</p><form id="usage-form"><label for="usage-appliance">測試電器</label><select id="usage-appliance" name="applianceId" required></select><label for="usage-power">模擬讀到的功率（W）</label><div class="form-inline"><input id="usage-power" name="power" type="number" min="0" step="any" required placeholder="輸入用電瓦數"><button class="button primary" type="submit">送出測試</button></div></form></section>
-        <section class="tool-card"><div class="tool-number">04 / REPAIR</div><h2>修復故障電器</h2><p>修復後將解除故障，但不會自動要求開啟電器。</p><form id="repair-form"><label for="repair-appliance">故障電器</label><div class="form-inline"><select id="repair-appliance" name="applianceId" required></select><button class="button primary" type="submit">修復裝置</button></div></form></section>
-      </div>
-      <section class="reset-panel"><div><h2>回到初始測試狀態</h2><p>將清除目前資料、房間／電器修改及所有決策紀錄，重新建立預設六台電器。</p></div><button id="reset-button" type="button" class="button danger-outline" data-action="reset">重置模擬資料</button></section>
-    </section>
+        <button class="floating-home nav-button is-current" type="button" data-panel="home" aria-label="返回家中地圖" aria-pressed="true">
+          <svg viewBox="0 0 32 32" width="31" height="31" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 15.5 16 4l13 11.5V29H3V15.5Z"/><path d="M12 29V19h8v10"/></svg>
+          <strong>我的家</strong>
+        </button>
 
-    <section id="decisions" class="page" hidden aria-labelledby="decisions-title"><div class="page-lead"><span class="eyebrow">DECISION HISTORY</span><h1 id="decisions-title">決策紀錄</h1><p>每次延後、降載、恢復、優先權或故障處理，都會保留對應規則與原因。</p></div><div class="record-toolbar"><label for="rule-filter">篩選規則</label><select id="rule-filter"><option value="all">全部規則</option><option value="B1">B1 超載調整</option><option value="B2">B2 自動恢復</option><option value="B3">B3 舒適保護</option><option value="B4">B4 使用者優先</option><option value="B5">B5 故障處理</option></select><button class="button secondary" id="refresh-decisions" type="button">重新整理</button></div><div class="records-panel"><div class="records-head"><span>時間 / 規則</span><span>電器 / 動作</span><span>決策原因</span></div><div id="decision-list"><p class="empty-state">正在載入決策紀錄…</p></div></div><p class="footnote">顯示最新 100 筆紀錄，資料由後端 `/api/decisions` 提供。</p></section>
+        <div class="floating-usage" id="power-pill" aria-label="全屋目前用電">
+          <span aria-hidden="true">ϟ</span><strong id="total-power">—</strong><span class="usage-sep">/</span><span id="power-limit">—</span><span>W</span>
+        </div>
 
-    <section id="settings" class="page" hidden aria-labelledby="settings-title"><div class="page-lead"><span class="eyebrow">HOME SETTINGS</span><h1 id="settings-title">系統設定</h1><p>管理家中的房間與電器。修改與刪除將直接更新後端資料。</p></div>
-      <div class="settings-grid">
-        <section class="setting-card"><div class="setting-heading"><h2>房間管理</h2><span id="room-count">— 個房間</span></div><div id="settings-rooms" class="management-list"><p class="empty-subtle">正在載入…</p></div><form id="new-room-form" class="create-form"><label for="new-room-name">新增房間</label><div class="form-inline"><input id="new-room-name" name="name" required maxlength="100" placeholder="輸入房間名稱"><button class="button primary" type="submit">新增</button></div></form></section>
-        <section class="setting-card"><div class="setting-heading"><h2>電器管理</h2><span id="settings-appliance-count">— 台電器</span></div><div id="settings-appliances" class="management-list"><p class="empty-subtle">正在載入…</p></div><form id="new-appliance-form" class="create-form"><h3>新增電器</h3><div class="field-grid"><div><label for="new-appliance-name">電器名稱</label><input id="new-appliance-name" name="name" required maxlength="100" placeholder="例如 Fan"></div><div><label for="new-appliance-room">所在房間</label><select id="new-appliance-room" name="roomId" required></select></div><div><label for="new-appliance-power">額定功率（W）</label><input id="new-appliance-power" type="number" name="ratedPower" min="1" step="1" required placeholder="例如 60"></div><div><label for="new-appliance-adjustment">超載調整方式</label><select id="new-appliance-adjustment" name="adjustment"><option value="none">不可調整</option><option value="delay">可延後</option><option value="reduce">可降載</option></select></div><div id="reduced-field" hidden><label for="new-appliance-reduced">降載後功率（W）</label><input id="new-appliance-reduced" type="number" name="reducedPower" min="1" step="1" placeholder="例如 30"></div></div><button class="button primary create-submit" type="submit">新增電器</button></form></section>
+        <div class="floating-menu">
+          <button class="menu-toggle" id="menu-toggle" type="button" aria-label="開啟功能選單" aria-haspopup="true" aria-controls="main-menu" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v2.1M12 18.9V21M3 12h2.1M18.9 12H21M5.65 5.65l1.48 1.48m9.74 9.74 1.48 1.48m0-12.7-1.48 1.48m-9.74 9.74-1.48 1.48"/><circle cx="12" cy="12" r="5.8"/><circle cx="12" cy="12" r="2"/></svg>
+          </button>
+          <div class="main-menu" id="main-menu" hidden>
+            <div class="main-menu-title">家庭功能</div>
+            <button class="nav-button" type="button" data-panel="simulation" aria-pressed="false"><span aria-hidden="true">◈</span>模擬測試</button>
+            <button class="nav-button" type="button" data-panel="history" aria-pressed="false"><span aria-hidden="true">▤</span>決策紀錄</button>
+            <button class="nav-button" type="button" data-panel="edit" aria-pressed="false"><span aria-hidden="true">✎</span>編輯家園</button>
+            <div class="menu-divider"></div>
+            <div class="menu-zoom"><span>地圖大小</span><div class="map-tools"><button class="map-tool" type="button" id="zoom-out" aria-label="縮小地圖">−</button><span id="zoom-label">100%</span><button class="map-tool" type="button" id="zoom-in" aria-label="放大地圖">+</button><button class="map-tool" type="button" id="zoom-reset" aria-label="恢復地圖大小">⤢</button></div></div>
+            <div class="connection-indicator" id="connection"><i></i><span id="connection-label">連線中</span></div>
+          </div>
+        </div>
+
+        <div id="warnings" class="notice-line" hidden role="status"><span aria-hidden="true">!</span><span id="warnings-text"></span></div>
+        <div id="edit-hint" class="edit-hint" hidden>可拖曳電器調整位置</div>
+        <div class="device-popover" id="device-popover" hidden role="dialog" aria-label="電器詳細資訊" aria-modal="false"></div>
+      </section>
+      <p id="offline-note" class="offline-note" hidden>目前無法連線，請確認系統已啟動。</p>
+    </main>
+
+    <div class="drawer-shade" id="drawer-shade" hidden></div>
+    <aside class="drawer" id="drawer" aria-label="家庭功能面板" hidden>
+      <div class="drawer-head"><div><span class="mini-eyebrow" id="drawer-kicker">YOUR HOME</span><h2 id="drawer-title">家中設定</h2></div><button type="button" class="icon-button" id="close-drawer" aria-label="關閉面板">×</button></div>
+      <div id="drawer-body" class="drawer-body">
+        <section id="drawer-simulation" class="drawer-page" hidden>
+          <p class="intro">調整家中的環境，看看系統如何安排用電。</p>
+          <div class="mini-status"><div><small>目前用電上限</small><strong id="sim-current-limit">— W</strong></div><div><small>室內溫度</small><strong id="sim-current-temp">—°C</strong></div></div>
+          <form id="temperature-form" class="form-section"><div class="form-top"><span class="step-num">01</span><h3>室內溫度</h3></div><p>溫度變化時，系統會重新考慮冷氣的舒適需求。</p><label for="sim-temperature">設定室內溫度（°C）</label><div class="input-action"><input id="sim-temperature" name="indoorTemperature" type="number" step="0.5" required placeholder="例如 30"><button class="action-button" type="submit">套用</button></div></form>
+          <form id="limit-form" class="form-section"><div class="form-top"><span class="step-num">02</span><h3>用電上限</h3></div><p>降低用電上限，觀察系統如何避免超載。</p><label for="sim-power-limit">設定用電上限（W）</label><div class="input-action"><input id="sim-power-limit" name="powerLimit" type="number" min="1" step="1" required placeholder="例如 3500"><button class="action-button" type="submit">套用</button></div></form>
+          <form id="usage-form" class="form-section"><div class="form-top"><span class="step-num">03</span><h3>模擬電器異常</h3></div><p>輸入讀取到的耗電量，測試異常偵測與停機。</p><label for="usage-appliance">選擇電器</label><select id="usage-appliance" required></select><label for="usage-power">模擬耗電量（W）</label><div class="input-action"><input id="usage-power" type="number" min="0" step="any" required placeholder="輸入功率"><button class="action-button" type="submit">開始測試</button></div></form>
+          <form id="repair-form" class="form-section"><div class="form-top"><span class="step-num">04</span><h3>修復故障電器</h3></div><p>修復完成後，可以再從房屋地圖開啟電器。</p><label for="repair-appliance">選擇故障電器</label><div class="input-action"><select id="repair-appliance" required></select><button class="action-button" type="submit">修復</button></div></form>
+          <section class="reset-section"><h3>回到初始狀態</h3><p>重置後會清除目前的房間、電器修改與決策紀錄。</p><button type="button" class="text-danger-button" id="reset-home">重置所有模擬資料</button></section>
+        </section>
+        <section id="drawer-history" class="drawer-page" hidden>
+          <p class="intro">這裡記錄家中每次自動調整與操作的原因。</p>
+          <label for="rule-filter">查看紀錄類型</label><select id="rule-filter"><option value="all">所有紀錄</option><option value="B1">用電調整</option><option value="B2">自動恢復</option><option value="B3">舒適保護</option><option value="B4">優先供電</option><option value="B5">電器故障</option></select>
+          <div class="history-heading"><h3>最近發生的事</h3><button class="muted-button" id="refresh-decisions" type="button">重新整理 ⟳</button></div>
+          <div id="decision-list" class="timeline"><p class="empty-message">正在讀取紀錄…</p></div>
+        </section>
+        <section id="drawer-edit" class="drawer-page" hidden>
+          <p class="intro">為家增加新空間，或把電器放進你想要的位置。</p>
+          <div class="mode-tip">選擇家電後，可以直接在地圖中拖曳它的位置。</div>
+          <div class="drawer-tabs" role="tablist"><button id="edit-tab-rooms" class="drawer-tab active" type="button" data-edit-tab="rooms" role="tab" aria-selected="true">新增房間</button><button id="edit-tab-devices" class="drawer-tab" type="button" data-edit-tab="devices" role="tab" aria-selected="false">新增電器</button></div>
+          <div id="edit-rooms-pane" class="edit-pane">
+            <form id="new-room-form" class="form-section form-section-clean"><h3>幫家裡添一個房間</h3><label for="new-room-name">房間名稱</label><input id="new-room-name" name="name" maxlength="100" required placeholder="例如：書房"><label for="new-room-side">新增位置</label><select id="new-room-side"><option value="top">延伸在走道上方</option><option value="bottom">延伸在走道下方</option></select><button class="action-button full" type="submit">＋ 新增房間</button></form>
+            <div class="section-divider"></div><h3 class="list-title">現有房間</h3><div id="manage-rooms" class="compact-list"></div>
+          </div>
+          <div id="edit-devices-pane" class="edit-pane" hidden>
+            <form id="new-appliance-form" class="form-section form-section-clean"><h3>放置一台新電器</h3><label for="new-appliance-name">電器名稱</label><input id="new-appliance-name" name="name" maxlength="100" required placeholder="例如：電風扇"><label for="new-appliance-room">所屬房間</label><select id="new-appliance-room" required></select><label for="new-appliance-power">額定功率（W）</label><input id="new-appliance-power" name="ratedPower" type="number" min="1" step="1" required placeholder="例如：60"><label for="new-appliance-adjustment">調整方式</label><select id="new-appliance-adjustment"><option value="none">不自動調整</option><option value="delay">可延後使用</option><option value="reduce">可降低功率</option></select><div id="reduced-field" hidden><label for="new-appliance-reduced">降低後功率（W）</label><input id="new-appliance-reduced" type="number" min="1" step="1" placeholder="例如：30"></div><button class="action-button full" type="submit">＋ 新增電器</button></form>
+            <div class="section-divider"></div><h3 class="list-title">現有電器</h3><div id="manage-appliances" class="compact-list"></div>
+          </div>
+        </section>
       </div>
-    </section>
-  </main>
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-  <footer class="site-footer"><span>智慧家庭電力管理系統</span><span>Human-Centered Smart Home Power Management System</span></footer>
+    </aside>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </div>
 </body>
 </html>

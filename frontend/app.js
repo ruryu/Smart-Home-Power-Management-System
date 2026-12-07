@@ -1,573 +1,169 @@
 'use strict';
 
-// No frontend build step: NestJS serves index.html, style.css and app.js at /.
-// All power values and decisions come from the real backend; no demo data is used.
 const API = '/api';
 const REFRESH_INTERVAL = 2000;
-const ui = {
-  status: null, decisions: [], selectedRoomId: null, ruleFilter: 'all', busy: false,
-  page: 'dashboard', healthOk: false, statusError: '', decisionError: '',
-  applianceSelectSignature: '', roomSelectSignature: '', toastTimer: null, selectedApplianceId: null,
-};
-
-const NAME_ZH = {
-  'Air Conditioner': '冷氣', Refrigerator: '冰箱', Lights: '電燈',
-  'Washing Machine': '洗衣機', 'Water Heater': '熱水器', Oven: '烤箱',
-};
-const ROOM_ZH = {
-  'Living Room A': '客廳 A', 'Living Room B': '客廳 B',
-  'Bedroom A': '臥室 A', 'Bedroom B': '臥室 B', Kitchen: '廚房', Bathroom: '浴室',
-};
-const RULE_ZH = { B1: '超載調整', B2: '自動恢復', B3: '舒適保護', B4: '使用者優先', B5: '故障處理' };
-const ACTION_ZH = {
-  delay: '延後運作', reduce: '降低功率', restore: '恢復運作',
-  'comfort-restore': '舒適保護恢復', 'overload-unresolved': '無法解除超載',
-  reject: '拒絕開啟', 'priority-accept': '接受優先權', 'priority-reject': '拒絕優先權',
-  'priority-cancel': '取消優先權', 'priority-restore': '優先恢復',
-  'priority-revoke': '撤銷優先權', fault: '異常停機', repair: '修復完成',
-};
-const STATE_ZH = { off: '已關閉', on: '正常運作', delayed: '延後運作', reduced: '降低功率', faulted: '故障停機' };
 const $ = (id) => document.getElementById(id);
-const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[character]);
-const number = (value) => Number.isFinite(Number(value)) ? Number(value).toLocaleString('en-US') : '—';
-const friendlyName = (value) => NAME_ZH[value] || value || '未命名電器';
-const friendlyRoom = (value) => ROOM_ZH[value] || value || '未知房間';
-const roomName = (roomId) => friendlyRoom((ui.status?.rooms || []).find((item) => item.id === roomId)?.name);
-const dateTime = (dateText) => {
-  const date = new Date(dateText);
-  if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-};
+const escapeHTML = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num = (v) => Number.isFinite(Number(v)) ? Number(v).toLocaleString('zh-TW') : '—';
+const NAME = {'Air Conditioner':'冷氣','Refrigerator':'冰箱','Lights':'電燈','Washing Machine':'洗衣機','Water Heater':'熱水器','Oven':'烤箱'};
+const ROOM = {'Living Room A':'客廳 A','Living Room B':'客廳 B','Bedroom A':'臥室 A','Bedroom B':'臥室 B','Kitchen':'廚房','Bathroom':'浴室'};
+const STATES = {off:'已關閉',on:'運作中',delayed:'延後運作',reduced:'降低功率',faulted:'故障停機'};
+const RULES = {B1:'用電調整',B2:'自動恢復',B3:'舒適保護',B4:'優先供電',B5:'電器故障'};
+const ACTIONS = {delay:'延後使用',reduce:'降低功率',restore:'恢復運作','comfort-restore':'舒適保護恢復','overload-unresolved':'用電仍超過上限',reject:'無法開啟','priority-accept':'設定優先','priority-reject':'無法設為優先','priority-cancel':'取消優先','priority-restore':'優先恢復','priority-revoke':'取消優先',fault:'異常停機',repair:'修復完成'};
+const REAL_ROOM_NAMES = ['Living Room A','Living Room B','Kitchen','Bedroom A','Bedroom B','Bathroom'];
+const DEMO_ROOMS = REAL_ROOM_NAMES.map((name, i) => ({ id:i+1, name })); // Shapes only, shown when data is unavailable.
+const ui = {data:null, decisions:[], panel:'home', editTab:'rooms', selectedDeviceId:null, busy:false, zoom:100, dragging:null, placingDeviceId:null, roomSignature:'', mapSignature:'', offline:false, toastTimer:null, layout:loadSavedLayout()};
 
-async function request(path, options = {}) {
-  const response = await fetch(`${API}${path}`, {
-    ...options,
-    headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) },
-    cache: 'no-store',
-  });
-  if (response.status === 204) return null;
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    const rawMessage = typeof data?.message === 'string' ? data.message : `請求失敗（HTTP ${response.status}）`;
-    const message = /^Cannot (GET|PUT|POST|PATCH|DELETE) /i.test(rawMessage) ? '伺服器目前沒有提供這項功能，請確認已整合並啟動最新後端。' : rawMessage;
-    const details = data?.details;
-    const shortage = details && typeof details === 'object' && !Array.isArray(details) ? (details.shortageWatts ?? details.shortage ?? details.missingWatts ?? details.shortfallWatts) : undefined;
-    const detail = Number.isFinite(Number(shortage)) && shortage !== undefined ? `（電力不足 ${number(shortage)} W）` : Array.isArray(details) ? `：${details.join('、')}` : typeof details === 'string' ? `：${details}` : '';
-    throw new Error(message + detail);
-  }
-  return data;
-}
-const payload = (method, body) => ({ method, body: JSON.stringify(body) });
+function loadSavedLayout(){try {const raw=localStorage.getItem('shpm-house-layout-v4');const value=JSON.parse(raw||'{}');return {devices:value.devices||{},extra:value.extra||{}};}catch{return {devices:{},extra:{}};}}
+function saveLayout(){try{localStorage.setItem('shpm-house-layout-v4',JSON.stringify(ui.layout));}catch{/* Storage can be disabled by the browser. */}}
+function friendlyRoom(r){return ROOM[r]||r||'其他房間';}
+function friendlyName(n){return NAME[n]||n||'電器';}
+function isTestRoom(r){return /^test[\s_-]*room$/i.test(String(r?.name||'').trim());}
+function activeRooms(){return (ui.data?.rooms||DEMO_ROOMS).filter(r=>!isTestRoom(r));}
+function visibleDevices(){const roomIDs=new Set(activeRooms().map(r=>r.id));return (ui.data?.appliances||[]).filter(a=>roomIDs.has(a.roomId));}
+function applianceType(a){const n=String(a?.name||'').toLowerCase();if(/air conditioner|冷氣/.test(n))return 'ac';if(/refrigerator|冰箱/.test(n))return 'fridge';if(/oven|烤箱/.test(n))return 'oven';if(/washing machine|洗衣機/.test(n))return 'washer';if(/water heater|熱水器/.test(n))return 'heater';if(/light|電燈|燈具/.test(n))return 'light';if(/fan|風扇/.test(n))return 'fan';if(/television|電視/.test(n))return 'tv';return 'generic';}
+function formattedTime(v){const d=new Date(v);return Number.isNaN(d.getTime())?'—':d.toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});}
+function safeError(err){return err instanceof Error?err.message:'操作失敗，請再試一次';}
+function toast(text, error=false){const el=$('toast');el.textContent=text;el.classList.toggle('error',error);el.hidden=false;clearTimeout(ui.toastTimer);ui.toastTimer=setTimeout(()=>el.hidden=true,4200);}
+async function request(path,options={}){const r=await fetch(`${API}${path}`,{...options,headers:{Accept:'application/json',...(options.body?{'Content-Type':'application/json'}:{}),...(options.headers||{})},cache:'no-store'});if(r.status===204)return null;const data=await r.json().catch(()=>null);if(!r.ok){let message=typeof data?.message==='string'?data.message:`無法完成操作（${r.status}）`;if(/^Cannot (GET|POST|PUT|PATCH|DELETE) /i.test(message))message='這項操作目前無法使用';if(Array.isArray(data?.details))message+=`：${data.details.join('、')}`;throw Error(message);}return data;}
+const body=(method,data)=>({method,body:JSON.stringify(data)});
+async function perform(path,options,success,onDone){if(ui.busy)return null;ui.busy=true;document.body.classList.add('busy');try{const result=await request(path,options);const fresh=(result&&Array.isArray(result.rooms)&&Array.isArray(result.appliances))?result:await request('/status');ui.data=fresh;ui.offline=false;renderAll();if(onDone)onDone(result);toast(success);void loadDecisions();return result;}catch(e){toast(safeError(e),true);return null;}finally{ui.busy=false;document.body.classList.remove('busy');renderAll();}}
 
-function toast(message, error = false) {
-  const el = $('toast');
-  el.textContent = message;
-  el.classList.toggle('error', error);
-  el.hidden = false;
-  clearTimeout(ui.toastTimer);
-  ui.toastTimer = setTimeout(() => { el.hidden = true; }, 4200);
-}
-
-function setConnection(isOnline, text) {
-  const element = $('connection');
-  element.classList.toggle('online', isOnline);
-  element.classList.toggle('offline', !isOnline);
-  $('connection-label').textContent = text;
-}
-async function checkHealth() {
-  try {
-    const data = await request('/health');
-    ui.healthOk = data?.status === 'ok';
-    setConnection(ui.healthOk, ui.healthOk ? '系統連線正常' : '後端回應異常');
-  } catch {
-    ui.healthOk = false;
-    setConnection(false, '後端無法連線');
-  }
-}
-async function loadStatus() {
-  if (ui.busy || document.hidden) return;
-  try {
-    const status = await request('/status');
-    if (!status || !Array.isArray(status.appliances) || !Array.isArray(status.rooms)) throw new Error('後端狀態格式不正確');
-    ui.status = status;
-    ui.statusError = '';
-    renderStatus();
-    renderAppliances();
-    renderSettings();
-    renderSimulationSelections();
-  } catch (error) {
-    const firstFailure = !ui.statusError;
-    ui.statusError = error.message || '無法取得用電狀態';
-    if (firstFailure) toast(`用電資料暫時無法更新：${ui.statusError}`, true);
-    renderWarnings();
-    if (!ui.status) { $('house-map').innerHTML = '<p class="empty-state map-loading">目前無法讀取房間資料。請確認 Docker 已啟動，且 /api/status 可以正常回應。</p>'; $('room-detail').innerHTML = '<div class="detail-loading">暫時無法讀取電器資料</div>'; }
-  }
-}
-async function loadDecisions() {
-  if (ui.busy || document.hidden) return;
-  try {
-    const data = await request('/decisions');
-    if (!Array.isArray(data)) throw new Error('決策資料格式不正確');
-    ui.decisions = data;
-    ui.decisionError = '';
-    renderDecisions();
-  } catch (error) {
-    ui.decisionError = /Cannot GET|404|Not Found/i.test(error.message || '')
-      ? '目前無法取得決策紀錄，請確認後端已提供決策紀錄功能。'
-      : (error.message || '暫時無法取得決策紀錄');
-    renderDecisions();
-  }
-}
-function setPageFromHash() {
-  const requested = location.hash.replace('#', '');
-  ui.page = ['dashboard', 'simulation', 'decisions', 'settings'].includes(requested) ? requested : 'dashboard';
-  document.querySelectorAll('.page').forEach((page) => { page.hidden = page.id !== ui.page; });
-  document.querySelectorAll('.nav-link').forEach((link) => {
-    const active = link.dataset.page === ui.page;
-    link.classList.toggle('active', active);
-    active ? link.setAttribute('aria-current', 'page') : link.removeAttribute('aria-current');
-  });
-  if (ui.page === 'decisions' || ui.page === 'dashboard') void loadDecisions();
-  window.scrollTo({ top: 0, behavior: 'auto' });
-}
-
-function renderStatus() {
-  const data = ui.status;
-  if (!data) return;
-  const left = Math.max(0, data.powerLimit - data.totalPower);
-  const percentage = data.powerLimit > 0 ? data.totalPower / data.powerLimit * 100 : 0;
-  $('total-power').textContent = number(data.totalPower);
-  $('power-limit').textContent = number(data.powerLimit);
-  $('remaining-power').textContent = `${number(left)} W`;
-  $('power-percent').textContent = `${percentage.toFixed(1).replace(/\.0$/, '')}%`;
-  $('power-bar').style.width = `${Math.min(100, Math.max(0, percentage))}%`;
-  $('power-bar').classList.toggle('danger', percentage > 100);
-  $('indoor-temp').textContent = `${number(data.indoorTemperature)}°C`;
-  $('temp-note').textContent = `舒適門檻 ${number(data.comfortThreshold)}°C`;
-  const running = data.appliances.filter((a) => a.currentPower > 0).length;
-  $('running-count').textContent = `${number(running)} / ${number(data.appliances.length)}`;
-  const badge = $('overall-badge');
-  const hasOverload = data.unresolvedOverload !== null && data.unresolvedOverload > 0;
-  const hasFault = data.appliances.some((a) => a.state === 'faulted');
-  badge.textContent = hasOverload ? '用電超出上限' : hasFault ? '有電器需要修復' : data.comfortActive ? '舒適保護啟動' : '目前用電正常';
-  badge.classList.toggle('alert', hasOverload || hasFault);
-  $('sim-limit').textContent = `${number(data.powerLimit)} W`;
-  $('sim-temp').textContent = `${number(data.indoorTemperature)}°C`;
-  $('sim-comfort').textContent = data.comfortActive ? '已啟動' : '未啟動';
-  $('sim-overload').textContent = hasOverload ? `超出 ${number(data.unresolvedOverload)} W` : '無超載';
-  // Populate simulation fields only on first load, so polling doesn't overwrite user edits.
-  if (!$('sim-temperature').dataset.initialized) {
-    $('sim-temperature').value = data.indoorTemperature;
-    $('sim-temperature').dataset.initialized = 'true';
-  }
-  if (!$('sim-power-limit').dataset.initialized) {
-    $('sim-power-limit').value = data.powerLimit;
-    $('sim-power-limit').dataset.initialized = 'true';
-  }
-  renderWarnings();
-}
-function renderWarnings() {
-  const warnings = ui.status ? [...(ui.status.warnings || [])] : [];
-  if (ui.statusError) warnings.unshift(`資料更新中斷：${ui.statusError}`);
-  $('warnings-section').classList.toggle('hidden', warnings.length === 0);
-  $('warnings-list').innerHTML = warnings.map((item) => `<li>${safe(item)}</li>`).join('');
-}
-
-const ICONS = {
-  ac: '<rect x="4" y="8" width="40" height="19" rx="4"/><path d="M12 20h24M13 34c-4 2-4 6 0 8m11-8c-4 2-4 6 0 8m11-8c-4 2-4 6 0 8"/>',
-  fridge: '<rect x="13" y="4" width="23" height="40" rx="3"/><path d="M13 24h23m-5-12v7m0 11v7"/>',
-  light: '<path d="M24 5v7m-9 0h18l3 19H12l3-19zm4 19h10v7H19zM18 42h12"/>',
-  washer: '<rect x="8" y="5" width="32" height="38" rx="4"/><path d="M8 15h32"/><circle cx="24" cy="29" r="10"/><path d="M14 10h1m6 0h2"/>',
-  heater: '<rect x="14" y="4" width="20" height="37" rx="4"/><circle cx="24" cy="23" r="5"/><path d="M19 41v5m10-5v5"/>',
-  oven: '<rect x="7" y="7" width="34" height="35" rx="4"/><path d="M7 17h34M13 12h1m7 0h1m-7 12h18v11H15z"/>',
-  generic: '<rect x="11" y="9" width="26" height="30" rx="6"/><path d="M24 5v13m-7-5a12 12 0 1 0 14 0"/>',
-};
-function iconFor(appliance) {
-  const name = String(appliance.name || '').toLowerCase();
-  if (name.includes('air conditioner') || name.includes('冷氣')) return 'ac';
-  if (name.includes('refrigerator') || name.includes('冰箱')) return 'fridge';
-  if (name.includes('light') || name.includes('電燈')) return 'light';
-  if (name.includes('washing machine') || name.includes('洗衣')) return 'washer';
-  if (name.includes('water heater') || name.includes('熱水')) return 'heater';
-  if (name.includes('oven') || name.includes('烤箱')) return 'oven';
-  return 'generic';
-}
-// The backend exposes rooms, not room coordinates. We draw a stable illustrative
-// floor plan for real rooms (except test room); "Living Room A/B" stay distinct.
-function roomType(room) {
-  const name = String(room?.name || '').toLowerCase();
-  if (name.includes('living') || name.includes('客廳')) return 'living';
-  if (name.includes('bedroom') || name.includes('臥室') || name.includes('房間')) return 'bedroom';
-  if (name.includes('kitchen') || name.includes('廚房')) return 'kitchen';
-  if (name.includes('bathroom') || name.includes('浴室')) return 'bathroom';
-  return 'other';
-}
-function roomSortValue(room) {
-  const name = String(room.name || '').toLowerCase().replace(/[\s_-]+/g, ' ').trim();
-  const type = roomType(room);
-  const variant = /(?:\ba\b|１|1|一)$/.test(name) ? 0 : /(?:\bb\b|２|2|二)$/.test(name) ? 1 : 2;
-  return ({ living: 0, kitchen: 2, bedroom: 3, bathroom: 5, other: 6 }[type] ?? 6) * 10 + (type === 'living' || type === 'bedroom' ? variant : 0);
-}
-// Keep test rooms in the backend for admin cleanup, but do not put them on
-// the interactive home map. Only the exact room name 'test room' (ignoring
-// case, spaces, underscores and hyphens) is excluded; real added rooms remain.
-function isTestRoom(room) {
-  return /^test[\s_-]*room$/i.test(String(room?.name || '').trim());
-}
-function mapRooms() {
-  return orderedRooms((ui.status?.rooms || []).filter((room) => !isTestRoom(room)));
-}
-function orderedRooms(rooms) {
-  return [...rooms].sort((a, b) => roomSortValue(a) - roomSortValue(b) || a.id - b.id);
-}
-function roomAppliances(id) {
-  return (ui.status?.appliances || []).filter((appliance) => appliance.roomId === id).sort((a,b) => applianceRank(a) - applianceRank(b));
-}
-function roomHealth(appliances) {
-  if (appliances.some((a) => a.state === 'faulted')) return 'faulted';
-  if (appliances.some((a) => a.state === 'delayed')) return 'delayed';
-  if (appliances.some((a) => a.state === 'reduced')) return 'reduced';
-  if (appliances.some((a) => a.currentPower > 0)) return 'on';
-  return 'off';
-}
-function roomHealthLabel(health) {
-  return ({ faulted: '需要處理', delayed: '正在調度', reduced: '已降低功率', on: '供電正常', off: '目前待機' })[health] || '目前待機';
-}
-function applianceRank(appliance) {
-  return ({ac:1,fridge:2,light:3,washer:4,heater:5,oven:6,generic:50}[iconFor(appliance)] || 50) * 100 + (Number(appliance.id) || 0);
-}
-
-// Furnishings are custom inline SVG, not a static screenshot. Appliances remain real HTML buttons.
-function furnitureArtwork(type, variant = 0) {
-  const decor = `<ellipse cx="270" cy="182" rx="31" ry="22" fill="#89a96e" opacity=".22"/><g transform="translate(277 186)"><rect x="-9" y="5" width="18" height="13" rx="3" fill="#b47d56"/><path d="M0 7V-31M0-19Q-24-37-29-12Q-13-3 0-11M0-14Q19-38 29-18Q23-5 0-7" fill="#87a96b" stroke="#6b8758" stroke-width="2.5"/></g>`;
-  const svgStart = `<svg class="room-art" viewBox="0 0 320 230" preserveAspectRatio="xMidYMid meet" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs><filter id="furniture-shadow" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="5" stdDeviation="4" flood-color="#6c533e" flood-opacity=".20"/></filter></defs>`;
-  if (type === 'living') return svgStart + `
-    <ellipse cx="167" cy="140" rx="93" ry="53" fill="#f6ddaf" stroke="#dfc69f" stroke-width="4" opacity=".86"/>
-    <g filter="url(#furniture-shadow)"><rect x="73" y="77" width="172" height="83" rx="23" fill="#71986b" stroke="#567750" stroke-width="5"/><rect x="84" y="77" width="150" height="45" rx="14" fill="#a9c59b"/><rect x="69" y="101" width="26" height="61" rx="13" fill="#769b73"/><rect x="224" y="101" width="26" height="61" rx="13" fill="#769b73"/><rect x="96" y="94" width="53" height="38" rx="12" fill="#e5c78f"/><rect x="158" y="94" width="50" height="38" rx="12" fill="#f6d7bb"/></g>
-    <g filter="url(#furniture-shadow)"><ellipse cx="158" cy="180" rx="53" ry="26" fill="#b27b51"/><ellipse cx="158" cy="172" rx="53" ry="26" fill="#e8c093"/><circle cx="149" cy="172" r="8" fill="#f7f1e6"/><rect x="164" y="166" width="16" height="10" rx="2" fill="#65916f"/></g>
-    <g><rect x="21" y="58" width="34" height="86" rx="7" fill="#826a59"/><rect x="26" y="64" width="24" height="65" rx="4" fill="#2f4846"/><rect x="30" y="67" width="16" height="53" rx="2" fill="#638c83"/></g>
-    <g transform="translate(273 74)"><ellipse cy="15" rx="23" ry="15" fill="#b1caa2"/><path d="M0 15V-30" stroke="#7a9065" stroke-width="4"/><path d="M0-19c-24-12-27-21-12-25 15-3 21 12 12 25M0-12c17-23 28-23 25-12-4 14-17 18-25 12" fill="#92b174"/></g>
-    ${decor}</svg>`;
-  if (type === 'bedroom') return svgStart + `
-    <ellipse cx="168" cy="157" rx="113" ry="52" fill="#f2d2b1" opacity=".73"/>
-    <g filter="url(#furniture-shadow)"><rect x="91" y="51" width="133" height="153" rx="16" fill="#b58766" stroke="#967058" stroke-width="6"/><rect x="105" y="62" width="107" height="132" rx="12" fill="#fff3e8"/><rect x="108" y="118" width="101" height="72" rx="5" fill="${variant ? '#eabcb1' : '#a8c594'}"/><path d="M108 129h101m-101 20h101m-101 21h101" stroke="#fff4db" stroke-width="5" opacity=".66"/><rect x="110" y="67" width="44" height="34" rx="12" fill="#fff9ed"/><rect x="160" y="67" width="44" height="34" rx="12" fill="#fff9ed"/></g>
-    <rect x="29" y="94" width="39" height="56" rx="7" fill="#d0ad83" stroke="#a98059" stroke-width="3"/><circle cx="49" cy="119" r="5" fill="#f7ecb9"/><path d="M47 94V68" stroke="#aa805d" stroke-width="4"/><path d="M32 74c3-32 29-32 33 0z" fill="#f8dc9c" stroke="#bd9568" stroke-width="3"/>
-    <rect x="244" y="89" width="35" height="55" rx="5" fill="#cfaa7d"/><rect x="249" y="99" width="25" height="8" rx="4" fill="#f1d19f"/><rect x="249" y="117" width="25" height="8" rx="4" fill="#f1d19f"/>${decor}</svg>`;
-  if (type === 'kitchen') return svgStart + `
-    <g filter="url(#furniture-shadow)"><rect x="23" y="48" width="76" height="92" rx="8" fill="#d7d5c5" stroke="#a5afa5" stroke-width="5"/><path d="M27 93h68" stroke="#a5afa5" stroke-width="4"/><rect x="113" y="41" width="181" height="73" rx="8" fill="#e1b68e" stroke="#bd8b64" stroke-width="4"/><rect x="121" y="48" width="165" height="18" rx="5" fill="#f5dcc0"/><rect x="128" y="71" width="55" height="34" rx="5" fill="#4d6466"/><rect x="134" y="78" width="43" height="22" rx="2" fill="#9fc3bb"/><rect x="195" y="72" width="86" height="35" rx="6" fill="#eed5b7"/><circle cx="219" cy="86" r="10" fill="#7d8b77"/><circle cx="254" cy="86" r="10" fill="#7d8b77"/></g>
-    <ellipse cx="190" cy="168" rx="81" ry="51" fill="#f0d6aa"/><rect x="137" y="141" width="104" height="66" rx="12" fill="#b87b58" stroke="#956044" stroke-width="5"/><rect x="144" y="147" width="90" height="54" rx="8" fill="#f3d9b8"/><path d="M144 174h90m-45-27v54" stroke="#fffaf0" stroke-width="5"/><rect x="160" y="126" width="55" height="17" rx="6" fill="#a57851"/><rect x="160" y="204" width="55" height="16" rx="6" fill="#a57851"/><circle cx="190" cy="172" r="14" fill="#fdf3e1"/><circle cx="186" cy="172" r="6" fill="#e4b863"/>${decor}</svg>`;
-  if (type === 'bathroom') return svgStart + `
-    <g filter="url(#furniture-shadow)"><rect x="34" y="44" width="146" height="95" rx="34" fill="#c4dcd7" stroke="#88b3b2" stroke-width="5"/><rect x="45" y="54" width="124" height="73" rx="29" fill="#f9fffa"/><circle cx="157" cy="85" r="8" fill="none" stroke="#9ebcb8" stroke-width="4"/></g>
-    <rect x="211" y="43" width="66" height="64" rx="8" fill="#c8d5d1" stroke="#9db9b5" stroke-width="4"/><rect x="222" y="54" width="45" height="41" rx="20" fill="#f5fbf9"/>
-    <g><rect x="45" y="166" width="60" height="33" rx="16" fill="#fff9f0" stroke="#b9bdb7" stroke-width="5"/><path d="M75 168v-17" stroke="#b9bdb7" stroke-width="5"/></g>
-    <rect x="137" y="156" width="59" height="55" rx="11" fill="#f4d9c9" stroke="#e6bba3" stroke-width="3"/><rect x="211" y="152" width="43" height="66" rx="7" fill="#d0d5cf" stroke="#a3b2a9" stroke-width="4"/><circle cx="231" cy="185" r="17" fill="#fafafa" stroke="#a2b3ad" stroke-width="4"/>${decor}</svg>`;
-  return svgStart + `
-    <ellipse cx="164" cy="161" rx="103" ry="45" fill="#e7d0bc"/><rect x="70" y="60" width="174" height="70" rx="9" fill="#be9675" stroke="#9f7d5d" stroke-width="5"/><rect x="77" y="67" width="160" height="18" rx="5" fill="#f6dec3"/><rect x="108" y="92" width="86" height="60" rx="10" fill="#c8d7d5" stroke="#94abaa" stroke-width="5"/><circle cx="152" cy="121" r="21" fill="#fbf7f0" stroke="#839b9c" stroke-width="5"/><rect x="45" y="165" width="51" height="48" rx="6" fill="#d0aa80"/><rect x="223" y="163" width="48" height="49" rx="6" fill="#e1b38a"/>${decor}</svg>`;
-}
-
-const DOT_SLOTS = [
-  {x:20,y:43},{x:76,y:42},{x:49,y:77},{x:83,y:76},{x:15,y:75},{x:56,y:45},
-  {x:35,y:60},{x:63,y:60},{x:38,y:30},{x:63,y:30}
+// A continuous home: open living/dining spaces upstairs, hallway + entrance in the middle,
+// and bedrooms / bathroom downstairs. Additional rooms extend the hallway to the right.
+const BASE = {left:120,top:118,right:1370,bottom:790,topHall:446,bottomHall:504};
+const BASE_POS = [
+  {name:'Living Room A',x:120,y:118,w:446,h:328,type:'living',variant:0},
+  {name:'Living Room B',x:566,y:118,w:372,h:328,type:'living',variant:1},
+  {name:'Kitchen',x:938,y:118,w:432,h:328,type:'kitchen',variant:0},
+  {name:'Bedroom A',x:120,y:504,w:406,h:286,type:'bedroom',variant:0},
+  {name:'Bedroom B',x:526,y:504,w:436,h:286,type:'bedroom',variant:1},
+  {name:'Bathroom',x:962,y:504,w:408,h:286,type:'bathroom',variant:0}
 ];
-function deviceSlot(item, index) {
-  const icon = iconFor(item);
-  const preferred = {ac:{x:48,y:27},light:{x:83,y:33},fridge:{x:20,y:46},oven:{x:76,y:46},washer:{x:70,y:63},heater:{x:78,y:27}}[icon];
-  if (preferred && index < 3) return preferred;
-  return DOT_SLOTS[index % DOT_SLOTS.length];
+function takeSlot(roomId,side='top'){
+ const booked=new Set(Object.entries(ui.layout.extra).filter(([k,v])=>Number(k)!==roomId).map(([,v])=>v.col+':'+v.side));
+ for(let col=0;col<100;col++){const key=col+':'+side;if(!booked.has(key))return {col,side};}
+ return {col:100,side};
 }
-function mapDevice(item, index) {
-  const icon = iconFor(item);
-  const slot = deviceSlot(item,index);
-  const stateText = STATE_ZH[item.state] || item.state;
-  const current = Number(item.currentPower) || 0;
-  const active = ui.selectedApplianceId === item.id;
-  return `<button type="button" class="map-device state-${safe(item.state)} ${active ? 'chosen' : ''}" style="--x:${slot.x}%;--y:${slot.y}%;--layer:${index+1}" data-open-device="${item.id}" aria-label="查看${safe(friendlyName(item.name))}，目前耗電${number(current)}瓦，${safe(stateText)}" title="${safe(friendlyName(item.name))} · ${number(current)} W · ${safe(stateText)}"><span class="map-device-ring"><svg viewBox="0 0 48 48" aria-hidden="true">${ICONS[icon]}</svg><i class="map-device-status"></i></span><span class="map-device-caption">${safe(friendlyName(item.name))}<small>${number(current)} W</small></span></button>`;
-}
-function artRoom(room, index) {
-  const appliances = roomAppliances(room.id);
-  const type = roomType(room);
-  const power = appliances.reduce((sum,a) => sum + (Number(a.currentPower)||0),0);
-  const state = roomHealth(appliances);
-  const label = roomHealthLabel(state);
-  const selected = ui.selectedRoomId === room.id;
-  return `<article class="art-room type-${type} state-${state} ${selected ? 'selected' : ''}" data-room-ref="${room.id}">
-    <div class="room-wall-top"></div><div class="room-wall-left"></div>
-    <button class="art-room-title" type="button" data-room-id="${room.id}" aria-pressed="${selected}" aria-label="選擇${safe(friendlyRoom(room.name))}"><span class="room-title-dot"></span>${safe(friendlyRoom(room.name))}</button>
-    <div class="art-room-state" title="${safe(label)}"><i></i>${safe(label)}</div>
-    <div class="room-scene">${furnitureArtwork(type,index%2)}</div>
-    <div class="room-device-layer">${appliances.map(mapDevice).join('')}</div>
-    <div class="room-power-meter"><strong>${number(power)} W</strong><span>${appliances.length} 台電器</span></div>
-    ${!appliances.length ? '<span class="no-room-device">尚未配置電器</span>' : ''}
-  </article>`;
-}
-function roomMini(item) {
-  const stateText = STATE_ZH[item.state] || item.state;
-  return `<button type="button" class="room-mini-device" data-open-device="${item.id}" aria-label="查看${safe(friendlyName(item.name))}用電資訊"><span class="mini-device-icon"><svg viewBox="0 0 48 48">${ICONS[iconFor(item)]}</svg></span><span><strong>${safe(friendlyName(item.name))}</strong><small>${number(item.currentPower)} W · ${safe(stateText)}</small></span><span class="mini-go">↗</span></button>`;
-}
-function renderDevicePopover() {
-  const pop = $('device-popover');
-  const item = ui.status?.appliances.find(a => a.id === ui.selectedApplianceId);
-  if (!item) {pop.hidden=true;pop.innerHTML='';return;}
-  const priority = item.priorityOrder !== null && item.priorityOrder !== undefined;
-  const faulted = item.state === 'faulted';
-  const enabledPriority = item.adjustment !== 'none';
-  const icon = iconFor(item);
-  pop.hidden=false;
-  pop.innerHTML = `<div class="popover-title"><span class="popover-icon"><svg viewBox="0 0 48 48" aria-hidden="true">${ICONS[icon]}</svg></span><div><span class="popover-subtitle">APPLIANCE DETAILS</span><h3>${safe(friendlyName(item.name))}</h3></div><button type="button" class="popover-close" data-close-device aria-label="關閉電器資訊">×</button></div>
-    <div class="popover-info"><div><span>目前耗電量</span><strong>${number(item.currentPower)} W</strong></div><div><span>額定功率</span><strong>${number(item.ratedPower)} W</strong></div><div><span>目前狀態</span><strong class="popover-state state-${safe(item.state)}">${safe(STATE_ZH[item.state] || item.state)}</strong></div><div><span>所在房間</span><strong>${safe(roomName(item.roomId))}</strong></div><div><span>使用者要求</span><strong>${item.requestedOn ? '開啟' : '關閉'}</strong></div><div><span>優先供電</span><strong>${priority ? '已設定優先' : '未設定'}</strong></div></div>
-    ${item.reason ? `<div class="popover-reason"><strong>系統說明</strong><p>${safe(item.reason)}</p></div>` : ''}
-    <div class="popover-buttons"><button class="button ${item.requestedOn ? 'secondary' : 'primary'}" type="button" data-action="power" data-id="${item.id}" data-on="${!item.requestedOn}" ${ui.busy || faulted ? 'disabled' : ''}>${item.requestedOn ? '關閉電器' : '開啟電器'}</button>${enabledPriority ? `<button class="button priority-button ${priority ? 'priority-on' : ''}" type="button" data-action="priority" data-id="${item.id}" data-enabled="${!priority}" ${ui.busy || faulted ? 'disabled' : ''}>${priority ? '★ 取消優先' : '☆ 設為優先'}</button>` : ''}</div>${faulted ? '<p class="popover-footnote">電器目前故障，請到「模擬測試」修復後再開啟。</p>' : ''}`;
-}
-function renderAppliances() {
-  if (!ui.status) return;
-  const rooms = mapRooms();
-  const visibleRoomIds = new Set(rooms.map((room) => room.id));
-  const visibleAppliances = ui.status.appliances.filter((item) => visibleRoomIds.has(item.roomId));
-  $('map-room-count').textContent = `${rooms.length} 個房間`;
-  $('appliance-count').textContent = `${visibleAppliances.length} 台電器`;
-  if (!rooms.length) {
-    $('house-map').innerHTML = '<div class="map-loading">目前沒有房間，請前往「系統設定」新增。</div>';
-    $('room-detail').innerHTML = '<div class="detail-loading">尚未建立房間</div>';
-    ui.selectedRoomId=null;
-    ui.selectedApplianceId=null;
-    renderDevicePopover();
-    return;
-  }
-  if (!rooms.some(r => r.id === ui.selectedRoomId)) ui.selectedRoomId = rooms[0].id;
-  if (ui.selectedApplianceId && !visibleAppliances.some(a => a.id === ui.selectedApplianceId)) ui.selectedApplianceId=null;
-  const signature=rooms.map(r => `${r.id}:${r.name}`).join('|') + '||' + visibleAppliances.map(a => `${a.id}:${a.name}:${a.roomId}:${a.state}:${a.currentPower}:${a.requestedOn}:${a.priorityOrder}:${a.reason||''}`).join('|');
-  const sceneSignature = `${signature}#${ui.selectedRoomId}#${ui.selectedApplianceId}`;
-  if (ui.mapSignature !== sceneSignature) {
-    ui.mapSignature = sceneSignature;
-    const cls = rooms.length <= 6 ? 'rooms-six' : rooms.length === 7 ? 'rooms-seven' : 'rooms-many';
-    $('house-map').className = `illustrated-house ${cls}`;
-    $('house-map').innerHTML = rooms.map(artRoom).join('');
-  }
-  const room = rooms.find(r => r.id === ui.selectedRoomId);
-  const appliances = roomAppliances(room.id);
-  const power = appliances.reduce((sum,a) => sum + (Number(a.currentPower)||0),0);
-  $('room-detail').innerHTML=`<div class="rail-heading"><h2><span>⌂</span> ${safe(friendlyRoom(room.name))}</h2><span class="room-count-label">${appliances.length} 台</span></div><p class="rail-room-sub">這個房間的電器與即時用電</p><div class="room-total"><span>房間耗電量</span><strong>${number(power)} W</strong></div><div class="room-mini-list">${appliances.length ? appliances.map(roomMini).join('') : '<div class="room-no-items">這個房間還沒有電器。<br>可到「系統設定」新增。</div>'}</div>`;
-  renderDevicePopover();
+function buildRooms(){
+ const rooms=activeRooms();const baseMatched=new Set();const placed=[];
+ for(const room of rooms){const idx=BASE_POS.findIndex((p,i)=>!baseMatched.has(i)&&p.name.toLowerCase()===room.name.toLowerCase());if(idx>=0){baseMatched.add(idx);placed.push({...BASE_POS[idx],id:room.id,name:room.name});}}
+ // If the six initial rooms have been renamed, preserve their original positions by initial IDs.
+ for(const room of rooms.filter(r=>!placed.some(p=>p.id===r.id))){let idx=-1;const slotById={1:0,2:1,3:3,4:4,5:2,6:5};const original=slotById[room.id];if(original!==undefined&&!baseMatched.has(original))idx=original;if(idx>=0){baseMatched.add(idx);placed.push({...BASE_POS[idx],id:room.id,name:room.name});}}
+ for(const room of rooms.filter(r=>!placed.some(p=>p.id===r.id))){let slot=ui.layout.extra[room.id];if(!slot||!['top','bottom'].includes(slot.side)||!Number.isInteger(slot.col)||slot.col<0){slot=takeSlot(room.id);ui.layout.extra[room.id]=slot;saveLayout();}const x=1370+slot.col*326;placed.push({x,y:slot.side==='top'?118:504,w:326,h:slot.side==='top'?328:286,type:'other',variant:slot.col,id:room.id,name:room.name,extra:true,side:slot.side});}
+ const maxCol=Math.max(-1,...placed.filter(r=>r.extra).map(r=>ui.layout.extra[r.id].col));return {rooms:placed, cols:maxCol+1, right:1370+(maxCol+1)*326};
 }
 
-function renderDecisions() {
-  const failure = ui.decisionError ? `<p class="empty-state">讀取決策紀錄失敗：${safe(ui.decisionError)}</p>` : '';
-  const recent = ui.decisions.slice(0, 3);
-  $('recent-decisions').innerHTML = failure || (recent.length ? recent.map((item) => `<div class="recent-item"><time>${safe(dateTime(item.createdAt))}</time><span class="recent-rule">${safe(item.rule)} ${safe(item.ruleName || RULE_ZH[item.rule] || '')} · ${safe(friendlyName(item.applianceName || ''))}</span><span class="recent-message" title="${safe(item.reason)}">${safe(ACTION_ZH[item.action] || item.action)}：${safe(item.reason)}</span></div>`).join('') : '<p class="empty-subtle">目前尚無系統決策，操作電器或進行模擬測試後會出現紀錄。</p>');
-  const list = ui.decisions.filter((item) => ui.ruleFilter === 'all' || item.rule === ui.ruleFilter);
-  $('decision-list').innerHTML = failure || (list.length ? list.map((item) => `<div class="decision-row"><div><span class="rule-chip">${safe(item.rule)} · ${safe(item.ruleName || RULE_ZH[item.rule] || '')}</span><time datetime="${safe(item.createdAt)}">${safe(dateTime(item.createdAt))}</time></div><div><div class="decision-device">${safe(item.applianceName ? friendlyName(item.applianceName) : '家庭系統')}</div><div class="decision-action">${safe(ACTION_ZH[item.action] || item.action)}</div></div><div class="decision-reason">${safe(item.reason)}</div></div>`).join('') : '<p class="empty-state">目前沒有符合條件的決策紀錄。</p>');
+const s=(content)=>content;
+function plant(x,y,sc=1){return `<g transform="translate(${x} ${y}) scale(${sc})"><ellipse cx="0" cy="7" rx="24" ry="8" fill="#b7bea0" opacity=".33"/><path d="M-10-2h20l-3 25h-14z" fill="#bf956b" stroke="#a67654" stroke-width="2"/><path d="M0 0V-54" stroke="#647e46" stroke-width="4"/><path d="M0-30Q-38-57-33-31Q-16-15 0-30M0-37Q29-63 29-35Q16-18 0-37M0-49Q-18-76-8-75Q7-75 0-49M0-23Q23-47 27-21Q7-8 0-23" fill="#799b66" stroke="#5d7f51" stroke-width="2"/></g>`;}
+function lamp(x,y){return `<g transform="translate(${x} ${y})"><ellipse cy="23" rx="28" ry="8" fill="#dec188" opacity=".28"/><rect x="-3" y="-19" width="6" height="37" rx="2" fill="#a1815c"/><path d="M-22-18Q-20-39 0-40Q20-39 22-18Z" fill="#f5e3b3" stroke="#caa76b" stroke-width="3"/><rect x="-18" y="18" width="36" height="6" rx="3" fill="#a1815c"/></g>`;}
+function frame(x,y){return `<g transform="translate(${x} ${y})"><rect x="-25" y="-20" width="50" height="40" fill="#ac8463" rx="2"/><rect x="-20" y="-15" width="40" height="30" fill="#c9e1d6"/><path d="M-19 14l14-17 9 9 10-13 6 20" fill="#9eb495"/><circle cx="10" cy="-6" r="5" fill="#f3d9a4"/></g>`;}
+function windowArt(x,y,w=95){return `<g transform="translate(${x} ${y})"><rect width="${w}" height="34" rx="3" fill="#c0d5d2" stroke="#a7a391" stroke-width="6"/><rect x="6" y="5" width="${w-12}" height="24" fill="#d1e8eb"/><path d="M${w/2} 6v24" stroke="#afa898" stroke-width="4"/><path d="M5 24l32-11 23 9 22-12" fill="none" stroke="#9dbb9c" stroke-width="3"/></g>`;}
+function livingFurniture(variant){const sofa=variant?`<g><rect x="100" y="112" width="125" height="60" rx="17" fill="#8dae80" stroke="#688765" stroke-width="5"/><rect x="107" y="112" width="111" height="37" rx="13" fill="#b6cba5"/><rect x="98" y="140" width="24" height="43" rx="9" fill="#789e73"/><rect x="200" y="140" width="26" height="43" rx="9" fill="#789e73"/><rect x="125" y="126" width="35" height="25" rx="7" fill="#e7c9a4"/></g>`:`<g><rect x="94" y="111" width="177" height="66" rx="19" fill="#8eaa78" stroke="#668764" stroke-width="5"/><rect x="103" y="113" width="158" height="39" rx="12" fill="#b4c89f"/><rect x="89" y="141" width="28" height="47" rx="10" fill="#77966f"/><rect x="246" y="141" width="29" height="47" rx="10" fill="#77966f"/><rect x="120" y="127" width="42" height="28" rx="8" fill="#f3d9ac"/><rect x="188" y="126" width="39" height="28" rx="8" fill="#eed6c8"/></g>`;
+return `<g><ellipse cx="177" cy="163" rx="139" ry="87" fill="${variant?'#d3dfb0':'#f1dfc2'}" opacity=".86"/><path d="M51 164q45-25 120 0t136-1" fill="none" stroke="#f7f1df" stroke-width="3" opacity=".7"/>${sofa}<g><ellipse cx="178" cy="219" rx="57" ry="23" fill="#b08a61"/><ellipse cx="178" cy="211" rx="57" ry="23" fill="#e5bb8b"/><circle cx="164" cy="211" r="9" fill="#f2f1e5"/><rect x="190" y="205" width="23" height="10" rx="4" fill="#e8d8b2"/></g>${variant?`<rect x="34" y="103" width="44" height="73" rx="8" fill="#c9a17e" stroke="#ac8969" stroke-width="4"/><path d="M43 116h26M43 130h26M43 144h26" stroke="#94765b" stroke-width="3"/>`:`<g><rect x="15" y="106" width="54" height="82" rx="6" fill="#b48a65"/><rect x="21" y="96" width="42" height="65" rx="4" fill="#3a5555"/><rect x="26" y="100" width="32" height="53" fill="#648c84"/></g>`}${lamp(314,125)}${plant(324,195,.73)}${frame(285,66)}${windowArt(103,18,118)}</g>`;}
+function bedroomFurniture(variant){return `<g><ellipse cx="179" cy="175" rx="118" ry="67" fill="${variant?'#e6dabd':'#f5ddc8'}" opacity=".85"/><rect x="90" y="80" width="166" height="170" rx="16" fill="#a78562" stroke="#947350" stroke-width="5"/><rect x="100" y="89" width="146" height="150" rx="9" fill="#fff8ed"/><rect x="109" y="94" width="62" height="46" rx="9" fill="#fbf6ea"/><rect x="177" y="94" width="61" height="46" rx="9" fill="#fbf6ea"/><path d="M103 142h141v93H103z" fill="${variant?'#acc79e':'#eabbb0'}"/><path d="M108 165h131M108 191h131M108 217h131" stroke="#fff0d9" stroke-width="8" opacity=".62"/>${variant?`<rect x="21" y="100" width="49" height="118" rx="5" fill="#ad9477"/><path d="M29 118h33m-33 22h33m-33 22h33" stroke="#f4dabc" stroke-width="5"/>`:`<rect x="21" y="74" width="50" height="138" rx="6" fill="#c0a083" stroke="#9f8065" stroke-width="4"/><circle cx="60" cy="148" r="3" fill="#fff0c5"/>`}${lamp(295,167)}${plant(315,239,.68)}${windowArt(124,18,126)}${frame(314,70)}</g>`;}
+function kitchenFurniture(){return `<g><path d="M8 60H347V127H8Z" fill="#b79b7a" stroke="#a58764" stroke-width="5"/><rect x="9" y="35" width="336" height="35" rx="5" fill="#f7f4e9" stroke="#bab8a9" stroke-width="4"/><path d="M95 70v56M167 70v56M241 70v56" stroke="#957b5d" stroke-width="4"/><g><rect x="20" y="11" width="74" height="145" rx="9" fill="#e6e7dd" stroke="#b7bdb4" stroke-width="5"/><path d="M20 85h74" stroke="#b7bdb4" stroke-width="4"/><circle cx="83" cy="106" r="4" fill="#94a59b"/></g><g><rect x="263" y="46" width="73" height="75" rx="7" fill="#5b6870"/><rect x="271" y="62" width="57" height="48" rx="3" fill="#403e39"/><path d="M279 97q15-29 29 0" fill="#dfad61"/><circle cx="280" cy="52" r="3" fill="#e1decb"/><circle cx="294" cy="52" r="3" fill="#e1decb"/></g><rect x="131" y="46" width="85" height="32" rx="12" fill="#d3dad5" stroke="#adb7ac" stroke-width="4"/><path d="M174 45V23" stroke="#abb4a9" stroke-width="6"/><path d="M176 23q17-10 19 10" fill="none" stroke="#9bab9c" stroke-width="5"/><ellipse cx="179" cy="208" rx="69" ry="40" fill="#a88561"/><ellipse cx="179" cy="199" rx="69" ry="40" fill="#e3bb8b"/><circle cx="169" cy="191" r="13" fill="#fbf3d6"/><rect x="107" y="185" width="24" height="55" rx="4" fill="#bb976e"/><rect x="229" y="185" width="24" height="55" rx="4" fill="#bb976e"/>${windowArt(134,2,92)}${plant(325,231,.7)}</g>`;}
+function bathroomFurniture(){return `<g><rect width="358" height="262" fill="#dae7e4" opacity=".3"/><g><rect x="24" y="126" width="165" height="99" rx="32" fill="#fafcf9" stroke="#a3b8b7" stroke-width="7"/><rect x="37" y="139" width="138" height="69" rx="27" fill="#d4e8e8"/><ellipse cx="105" cy="175" rx="54" ry="19" fill="#e6f3f1" opacity=".6"/></g><rect x="245" y="123" width="75" height="85" rx="11" fill="#eef0e8" stroke="#9cabac" stroke-width="6"/><circle cx="281" cy="165" r="28" fill="#7da7ac" stroke="#a5bab8" stroke-width="5"/><circle cx="281" cy="165" r="18" fill="#c6e4e5"/><rect x="266" y="132" width="30" height="6" rx="2" fill="#9cafa9"/><rect x="249" y="17" width="71" height="87" rx="18" fill="#f3f5ef" stroke="#a5b7b4" stroke-width="6"/><circle cx="285" cy="57" r="13" fill="#d8e4e0" stroke="#9eadaa" stroke-width="3"/><path d="M268 103v20m32-20v20" stroke="#a6b6ac" stroke-width="5"/>${plant(212,244,.55)}<rect x="34" y="35" width="96" height="45" rx="7" fill="#f6f2e8" stroke="#bbc6bd" stroke-width="5"/><rect x="58" y="10" width="48" height="27" rx="3" fill="#d0e8e8" stroke="#8faeac" stroke-width="4"/></g>`;}
+function otherFurniture(){return `<g><ellipse cx="180" cy="159" rx="112" ry="73" fill="#e9dfcb" opacity=".75"/><rect x="65" y="91" width="153" height="76" rx="11" fill="#bb9a78" stroke="#9c7c5f" stroke-width="5"/><rect x="73" y="101" width="137" height="54" rx="7" fill="#e1c39a"/><rect x="127" y="171" width="42" height="44" rx="10" fill="#a6bc96"/><rect x="267" y="106" width="42" height="101" rx="4" fill="#b79c7a"/><path d="M275 124h25m-25 23h25m-25 23h25" stroke="#eee0bc" stroke-width="5"/>${windowArt(110,13,126)}${plant(310,221,.68)}${frame(290,60)}</g>`;}
+function roomArtwork(room){const fn=room.type==='living'?livingFurniture(room.variant):room.type==='bedroom'?bedroomFurniture(room.variant):room.type==='kitchen'?kitchenFurniture():room.type==='bathroom'?bathroomFurniture():otherFurniture();const sx=(room.w-26)/360,sy=(room.h-36)/270;return `<g transform="translate(${room.x+13} ${room.y+24}) scale(${sx.toFixed(4)} ${sy.toFixed(4)})">${fn}</g>`;}
+function roomPaint(r){const floor=r.type==='bathroom'?'#d9e7e7':r.type==='kitchen'?'#f0e2ce':r.type==='living'?(r.variant?'#ede1cf':'#f2e2ce'):r.type==='bedroom'?'#f2e5d2':'#eee6d4';const pattern=r.type==='bathroom'?'tile-pattern':'wood-pattern';return `<g><rect class="room-hit" data-room-id="${r.id}" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="${floor}"/><rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="url(#${pattern})" opacity=".4" pointer-events="none"/>${roomArtwork(r)}<g pointer-events="none"><rect x="${r.x+14}" y="${r.y+13}" width="${Math.min(r.w-24,148)}" height="31" rx="15.5" fill="#426548" opacity=".96"/><text x="${r.x+27}" y="${r.y+34}" font-size="15" font-weight="800" fill="#fffdf2">${escapeHTML(friendlyRoom(r.name))}</text></g><rect class="room-hit" data-room-id="${r.id}" x="${r.x+2}" y="${r.y+44}" width="${r.w-4}" height="${r.h-47}" fill="transparent"/></g>`;}
+function exterior(width,right){const bushes=Array.from({length:Math.ceil(width/160)},(_,i)=>{const x=85+i*162;return `<g transform="translate(${x} 835)"><ellipse cx="0" cy="16" rx="61" ry="15" fill="#6d9356" opacity=".18"/><circle cx="-30" cy="3" r="26" fill="#729d63"/><circle cx="-7" cy="-12" r="31" fill="#87ab6c"/><circle cx="22" cy="2" r="27" fill="#80a760"/><circle cx="-21" cy="-16" r="8" fill="#9bc481"/><circle cx="3" cy="-21" r="8" fill="#b3cf89"/><circle cx="31" cy="-1" r="8" fill="#a8c684"/></g>`;}).join('');return `<rect width="${width}" height="930" fill="#d7e8c8"/><rect width="${width}" height="930" fill="url(#grass)" opacity=".47"/><path d="M0 88Q190 40 342 95T740 71T1117 91T${right+120} 61H${width}V0H0Z" fill="#bad6a0" opacity=".6"/><g opacity=".85">${Array.from({length:32},(_,i)=>`<circle cx="${55+(i*97)%(width-90)}" cy="${56+(i*53)%800}" r="${2+i%3}" fill="${i%3?'#f6f4d6':'#fbfff0'}"/>`).join('')}</g><g transform="translate(37 140)"><path d="M0 180v-130" stroke="#9a7f5b" stroke-width="22"/><circle cy="37" r="65" fill="#7ba769"/><circle cx="-26" cy="-12" r="45" fill="#99bd81"/><circle cx="34" cy="-17" r="40" fill="#83a976"/></g><g transform="translate(${width-45} 154)"><path d="M0 146V31" stroke="#9a7f5b" stroke-width="20"/><circle r="59" fill="#719e5d"/><circle cx="26" cy="-20" r="43" fill="#94b87b"/></g>${bushes}<g transform="translate(39 467)"><path d="M15-32Q60-45 93-14L95 15Q58 31 15 31Z" fill="#d5b890"/><path d="M-17-9H27" stroke="#a59b85" stroke-width="3" stroke-dasharray="10 6"/></g><g><circle cx="${right+35}" cy="738" r="23" fill="#f8edcc"/><circle cx="${right+35}" cy="738" r="13" fill="#d5b18c"/></g>`;}
+function svgDefs(){return `<defs><pattern id="wood-pattern" width="62" height="25" patternUnits="userSpaceOnUse"><path d="M0 0h62M0 25h62M31 0v25" stroke="#baab90" stroke-width="1" opacity=".5"/></pattern><pattern id="tile-pattern" width="27" height="27" patternUnits="userSpaceOnUse"><path d="M0 0h27M0 27h27M0 0v27M27 0v27" stroke="#fff" stroke-width="1.5"/></pattern><pattern id="grass" width="70" height="70" patternUnits="userSpaceOnUse"><path d="m10 13 4-5m-3 34 4-4m35-24 5-8m-7 49 5-6" stroke="#a1c78b" stroke-width="3" opacity=".7"/></pattern><filter id="house-shadow" x="-20%" y="-20%" width="150%" height="150%"><feDropShadow dx="0" dy="14" stdDeviation="13" flood-color="#4d5844" flood-opacity=".25"/></filter></defs>`;}
+function walls(rooms,cols,right){const x=BASE.left,y=BASE.top,bot=BASE.bottom,hTop=BASE.topHall,hBottom=BASE.bottomHall;let inner=`<path d="M566 118V446M938 118V446M526 504V790M962 504V790" fill="none" stroke="#8d8070" stroke-width="14" stroke-linecap="square"/>`;
+ const topDoors=[[120,566,306],[566,938,732],[938,1370,1133]];const bottomDoors=[[120,526,285],[526,962,723],[962,1370,1110]];
+ for(const r of rooms.filter(r=>r.extra)){(r.side==='top'?topDoors:bottomDoors).push([r.x,r.x+r.w,r.x+r.w/2-30]);inner+=`<path d="M${r.x} 118V446M${r.x} 504V790" fill="none" stroke="#8d8070" stroke-width="14"/>`;}
+ inner+=`<path d="M${right} 118V790M120 118H${right}M120 790H${right}M120 118V446M120 504V790" fill="none" stroke="#655e52" stroke-width="21" stroke-linejoin="round" stroke-linecap="square"/>`;
+ for(const [a,b,d] of topDoors){const e=d+70;inner+=`<path d="M${a} ${hTop}H${d}M${e} ${hTop}H${b}" stroke="#8d8070" stroke-width="13" fill="none"/><path d="M${d} ${hTop-4}v-69a69 69 0 0 1 69 69" fill="none" stroke="#bea88e" stroke-width="2.5" stroke-dasharray="3 4" opacity=".65"/>`;}
+ for(const [a,b,d] of bottomDoors){const e=d+70;inner+=`<path d="M${a} ${hBottom}H${d}M${e} ${hBottom}H${b}" stroke="#8d8070" stroke-width="13" fill="none"/><path d="M${d} ${hBottom+4}v69a69 69 0 0 0 69-69" fill="none" stroke="#bea88e" stroke-width="2.5" stroke-dasharray="3 4" opacity=".65"/>`;}
+ inner+=`<path d="M120 446V451M120 496V504" stroke="#655e52" stroke-width="16"/><path d="M119 451L119 499A48 48 0 0 1 165 451" fill="none" stroke="#ad916e" stroke-width="3"/><path d="M117 451L117 498" stroke="#9a6d49" stroke-width="7"/><rect x="145" y="464" width="${Math.min(right-180,1090)}" height="12" rx="6" fill="#d7c3a3" opacity=".54"/><text x="${right-28}" y="481" font-size="10" text-anchor="end" fill="#b2a286">✦</text>`;
+ return inner;}
+function deviceArtwork(type){
+ switch(type){
+ case 'ac':return `<rect x="-31" y="-18" width="62" height="34" rx="7" fill="#eef6f1" stroke="#789fa4" stroke-width="4"/><path d="M-22 3h44M-18 9h36" stroke="#a4b9b6" stroke-width="3"/><circle cx="20" cy="-8" r="3.5" fill="#83b4b8"/><path d="M-13 19q-7 8 1 13m12-13q-7 8 1 13m12-13q-7 8 1 13" stroke="#a1ccd7" stroke-width="2" fill="none"/>`;
+ case 'fridge':return `<rect x="-22" y="-32" width="44" height="65" rx="7" fill="#e4e9e4" stroke="#90a69b" stroke-width="4"/><path d="M-20 0h40" stroke="#90a69b" stroke-width="3"/><path d="M14-18v11m0 16v11" stroke="#91a8a0" stroke-width="4"/>`;
+ case 'oven':return `<rect x="-28" y="-29" width="56" height="59" rx="5" fill="#6c7975" stroke="#516a67" stroke-width="4"/><rect x="-21" y="-5" width="42" height="27" rx="2" fill="#5a5553"/><path d="M-16 11q9-15 16 0t16 0" stroke="#edb778" stroke-width="5" fill="none"/><circle cx="-15" cy="-20" r="3.5" fill="#f7e5b1"/><circle cx="0" cy="-20" r="3.5" fill="#f7e5b1"/><circle cx="15" cy="-20" r="3.5" fill="#f7e5b1"/>`;
+ case 'washer':return `<rect x="-25" y="-29" width="50" height="60" rx="6" fill="#eef2ed" stroke="#91aaa8" stroke-width="4"/><path d="M-23-15h46" stroke="#a0b5ae" stroke-width="3"/><circle cx="0" cy="8" r="17" fill="#91b5be" stroke="#6c979e" stroke-width="4"/><path d="M-13 10q9-7 19-2t8 9" fill="none" stroke="#d7f2ef" stroke-width="3"/>`;
+ case 'heater':return `<rect x="-23" y="-34" width="46" height="65" rx="12" fill="#f6f4e9" stroke="#a9b9a6" stroke-width="4"/><circle cx="0" cy="-2" r="11" fill="#d8e9db" stroke="#a3bda8" stroke-width="3"/><path d="M-11 32v8m22-8v8" stroke="#a0b5a5" stroke-width="4"/>`;
+ case 'light':return `<path d="M-19 6q0-29 19-29T19 6Z" fill="#f6db98" stroke="#d1ac68" stroke-width="4"/><path d="M-19 6h38M0-24v-14" fill="none" stroke="#b39266" stroke-width="4"/><ellipse cy="20" rx="21" ry="5" fill="#efd28b" opacity=".55"/>`;
+ case 'fan':return `<path d="M0 17v20m-18 0h36" fill="none" stroke="#839e85" stroke-width="4"/><circle cy="-4" r="23" fill="#edf2ec" stroke="#819e93" stroke-width="4"/><path d="M0-8Q-13-35 3-22t2 16Q35-17 20-1T4 3Q12 35-3 22T-5 5Q-34 15-20 0T-4-3Z" fill="#a4c6b5"/><circle cy="-4" r="5" fill="#7d9a89"/>`;
+ case 'tv':return `<rect x="-29" y="-24" width="58" height="43" rx="4" fill="#3e5c58" stroke="#788f7d" stroke-width="4"/><rect x="-23" y="-18" width="46" height="31" fill="#94bcba"/><path d="M0 20v9m-16 0h32" stroke="#858c7d" stroke-width="4"/>`;
+ default:return `<rect x="-22" y="-26" width="44" height="55" rx="9" fill="#e5ece1" stroke="#859e81" stroke-width="4"/><circle cy="-4" r="12" stroke="#86a68e" stroke-width="4" fill="#d1dfd1"/><path d="M-12 15h24" stroke="#a0b99f" stroke-width="3"/>`;
+ }
 }
-
-function updateSelect(id, items, getLabel, emptyLabel) {
-  const select = $(id);
-  const oldValue = select.value;
-  select.innerHTML = items.length ? items.map((item) => `<option value="${item.id}">${safe(getLabel(item))}</option>`).join('') : `<option value="">${safe(emptyLabel)}</option>`;
-  if (items.some((item) => String(item.id) === oldValue)) select.value = oldValue;
+function defaultDevicePosition(a,room,ordinal){const t=applianceType(a);const named={ac:[.54,.20],light:[.83,.26],fridge:[.16,.47],oven:[.80,.44],washer:[.72,.72],heater:[.77,.27],fan:[.70,.55],tv:[.19,.54]};const v=named[t];if(v&&ordinal===0)return v;const seeds=[[.30,.68],[.70,.66],[.48,.35],[.19,.32],[.85,.42],[.56,.78],[.42,.19]];return seeds[(ordinal+(a.id||0))%seeds.length];}
+function getDevicePosition(a,room,ordinal){const saved=ui.layout.devices[a.id];if(saved&&saved.roomId===room.id&&Number.isFinite(saved.fx)&&Number.isFinite(saved.fy))return [Math.max(.09,Math.min(.91,saved.fx)),Math.max(.18,Math.min(.88,saved.fy))];return defaultDevicePosition(a,room,ordinal);}
+function deviceMarkup(a,room,ordinal){const [fx,fy]=getDevicePosition(a,room,ordinal);const x=Math.round(room.x+room.w*fx),y=Math.round(room.y+room.h*fy);const t=applianceType(a);const state=a.state||'off';const color={on:'#48a46d',off:'#9da8a0',delayed:'#dfb35a',reduced:'#74a0bd',faulted:'#d46e62'}[state]||'#9da8a0';const selected=ui.selectedDeviceId===a.id;const nm=friendlyName(a.name);const label=nm.length>7?nm.slice(0,7)+'…':nm;return `<g class="appliance-marker ${selected?'selected':''}" data-device-id="${a.id}" data-room-id="${room.id}" data-x="${x}" data-y="${y}" transform="translate(${x} ${y})" role="button" tabindex="0" aria-label="${escapeHTML(nm)}，${escapeHTML(STATES[state]||state)}，目前用電 ${num(a.currentPower)} 瓦"><title>${escapeHTML(nm)}：${num(a.currentPower)} W</title><ellipse cx="0" cy="41" rx="32" ry="7" fill="#344a39" opacity=".15"/><g class="${state==='on'?'soft-bob':''}">${deviceArtwork(t)}</g><circle class="device-ring" cx="29" cy="-26" r="11" fill="${color}" stroke="#fffef2"/><path d="M29-32v6m-4-4a6 6 0 1 0 8 0" stroke="white" stroke-width="2" stroke-linecap="round" fill="none"/></g>`;}
+function spareNook(x,y,h){return `<g><rect x="${x}" y="${y}" width="326" height="${h}" fill="#dce8cb"/><rect x="${x}" y="${y}" width="326" height="${h}" fill="url(#wood-pattern)" opacity=".13"/><ellipse cx="${x+164}" cy="${y+h/2+24}" rx="115" ry="70" fill="#f0dec0" opacity=".86"/><rect x="${x+80}" y="${y+h/2-30}" width="169" height="63" rx="18" fill="#8cae7e" stroke="#6f9171" stroke-width="5"/><rect x="${x+89}" y="${y+h/2-27}" width="150" height="30" rx="10" fill="#bdd0a5"/><rect x="${x+69}" y="${y+h/2-15}" width="27" height="47" rx="9" fill="#7e9d75"/><rect x="${x+235}" y="${y+h/2-15}" width="27" height="47" rx="9" fill="#7e9d75"/>${plant(x+277,y+h-43,.9)}${plant(x+43,y+h-54,.7)}${windowArt(x+109,y+20,104)}<text x="${x+26}" y="${y+32}" fill="#69865d" font-size="13" font-weight="700">休憩角落</text></g>`;}
+function mapSVGMarkup(){const {rooms,cols,right}=buildRooms();const width=1490+cols*326;const data=ui.data;const devices=visibleDevices();let scene=`${svgDefs()}${exterior(width,right)}<rect x="110" y="105" width="${right-100}" height="697" rx="5" fill="#b29b7b" filter="url(#house-shadow)"/><rect x="120" y="118" width="${right-120}" height="672" fill="#e8dcc7"/><rect x="120" y="446" width="${right-120}" height="58" fill="#e6d1ae"/><path d="M120 458H${right}M120 482H${right}" stroke="#f1e0c3" stroke-width="2" opacity=".7"/>`;
+ for(const room of rooms)scene+=roomPaint(room);
+ for(let col=0;col<cols;col++){for(const side of ['top','bottom']){if(!rooms.some(r=>r.extra&&ui.layout.extra[r.id]?.col===col&&r.side===side)){scene+=spareNook(1370+col*326,side==='top'?118:504,side==='top'?328:286);}}}
+ // Keep the central hallway visually continuous, including extensions to new rooms.
+ scene+=`<rect x="120" y="447" width="${right-120}" height="55" fill="#ebd7b4"/><path d="M120 457H${right}M120 483H${right}" stroke="#c8b799" stroke-width="1" opacity=".7"/>`;
+ scene+=walls(rooms,cols,right);
+ // A small resident makes the hallway feel inhabited without adding interface panels.
+ scene+=`<g transform="translate(803 479)" pointer-events="none"><ellipse cx="0" cy="22" rx="18" ry="5" fill="#605a49" opacity=".18"/><path d="M-13 2h26v17a4 4 0 0 1-4 4H-9a4 4 0 0 1-4-4Z" fill="#567d88"/><path d="M-7 20v8m14-8v8" stroke="#405c66" stroke-width="6" stroke-linecap="round"/><path d="M-12 4l-7 10m31-10 7 10" stroke="#b98869" stroke-width="5" stroke-linecap="round"/><circle cy="-8" r="14" fill="#e7b392"/><path d="M-14-8q-1-22 15-19 16 1 13 19-5-8-15-8-10 0-13 8" fill="#745a48"/><circle cx="-5" cy="-8" r="1.5" fill="#493e32"/><circle cx="5" cy="-8" r="1.5" fill="#493e32"/><path d="M-3-1q4 4 7 0" stroke="#9b654f" stroke-width="1.5" fill="none"/></g>`;
+ scene+=`<g pointer-events="none"><rect x="35" y="443" width="65" height="58" rx="9" fill="#e0c49b" opacity=".84"/><path d="M33 458h65m-65 20h65m-65 15h65" stroke="#bdad8f" stroke-width="2"/><text x="196" y="487" fill="#806e58" font-size="12" font-weight="700">玄關 · 走道</text><path d="M199 492H${Math.min(right-60,460)}" stroke="#bea98a" stroke-width="2" stroke-dasharray="3 6"/></g>`;
+ for(const room of rooms){const appliances=devices.filter(a=>a.roomId===room.id);const ordByType={};for(const a of appliances){const t=applianceType(a);const ordinal=ordByType[t]||0;scene+=deviceMarkup(a,room,ordinal);ordByType[t]=ordinal+1;}}
+ return {markup:scene,width};}
+function renderMap(force=false){const rooms=activeRooms();const devices=visibleDevices();const key=JSON.stringify([rooms.map(r=>[r.id,r.name]),devices.map(a=>[a.id,a.roomId,a.name,a.state,a.currentPower,a.priorityOrder,a.requestedOn,a.ratedPower,a.reason]),ui.selectedDeviceId,ui.layout,ui.panel,ui.busy]);if(!force&&ui.mapSignature===key)return;ui.mapSignature=key;const {markup,width}=mapSVGMarkup();const svg=$('home-svg');svg.setAttribute('viewBox',`0 0 ${width} 860`);svg.innerHTML=markup;renderDevicePopover();}
+function renderSummary(){const d=ui.data;$('total-power').textContent=num(d?.totalPower);$('power-limit').textContent=num(d?.powerLimit);$('sim-current-limit').textContent=`${num(d?.powerLimit)} W`;$('sim-current-temp').textContent=d?`${num(d.indoorTemperature)}°C`:'—°C';const connection=$('connection');connection.classList.toggle('online',Boolean(d));connection.classList.toggle('offline',!d);$('connection-label').textContent=d?'系統已連線':'尚未連線';$('offline-note').hidden=Boolean(d);const warnings=d?.warnings||[];$('warnings').hidden=!warnings.length;$('warnings-text').textContent=warnings.length?warnings[0]:'';const online=Boolean(d)&&!ui.offline;if(!online)connection.classList.remove('online');}
+function renderDevicePopover(){const pop=$('device-popover');const a=ui.data?.appliances.find(x=>x.id===ui.selectedDeviceId);const room=activeRooms().find(x=>x.id===a?.roomId);if(!a||!room||ui.panel!=='home'){pop.hidden=true;return;}const canPriority=a.adjustment!=='none';const prioritized=a.priorityOrder!==null&&a.priorityOrder!==undefined;const faulted=a.state==='faulted';pop.innerHTML=`<div class="popover-header"><div><strong>${escapeHTML(friendlyName(a.name))}</strong><small>${escapeHTML(friendlyRoom(room.name))}</small></div><button type="button" class="popover-close" data-close-device aria-label="關閉資訊">×</button></div><div class="popover-items"><div class="popover-line"><span>目前耗電量</span><strong class="popover-power">${num(a.currentPower)} W</strong></div><div class="popover-line"><span>額定功率</span><strong>${num(a.ratedPower)} W</strong></div><div class="popover-line"><span>目前狀態</span><strong class="state-label ${escapeHTML(a.state)}">${escapeHTML(STATES[a.state]||a.state)}</strong></div><div class="popover-line"><span>使用意願</span><strong>${a.requestedOn?'希望開啟':'已關閉'}</strong></div><div class="popover-line"><span>供電優先</span><strong>${prioritized?'已設定':'未設定'}</strong></div>${a.reason?`<div class="popover-line"><span>調整原因</span><strong>${escapeHTML(a.reason)}</strong></div>`:''}</div><div class="popover-controls"><button type="button" data-device-action="power" data-id="${a.id}" data-on="${!a.requestedOn}" ${faulted||ui.busy?'disabled':''}>${a.requestedOn?'關閉電器':'開啟電器'}</button><button type="button" data-device-action="priority" data-id="${a.id}" data-enabled="${!prioritized}" ${!canPriority||faulted||ui.busy?'disabled':''}>${prioritized?'取消優先':'設為優先'}</button></div>${faulted?'<p class="popover-help">這台電器目前故障，可在模擬測試中修復。</p>':''}`;
+ pop.hidden=false;positionPopover();}
+function positionPopover(){const pop=$('device-popover');if(pop.hidden)return;const marker=$('home-svg').querySelector(`[data-device-id="${ui.selectedDeviceId}"]`);if(!marker)return;const scene=$('scene-wrap').getBoundingClientRect(),r=marker.getBoundingClientRect();const x=r.left-scene.left+r.width/2;const y=r.top-scene.top;const w=pop.offsetWidth||294;const h=pop.offsetHeight||270;const left=Math.max(12,Math.min(scene.width-w-12,x-w/2));const top=Math.max(54,Math.min(scene.height-h-58,y-h-27));pop.style.left=`${left}px`;pop.style.top=`${top}px`;}
+function renderDecisions(){const list=$('decision-list'),filtered=ui.decisions.filter(d=>$('rule-filter').value==='all'||d.rule===$('rule-filter').value);list.innerHTML=filtered.length?filtered.map(d=>`<article class="timeline-entry"><strong>${escapeHTML(friendlyName(d.applianceName||'家中系統'))}</strong><span class="action-chip">${escapeHTML(ACTIONS[d.action]||RULES[d.rule]||d.action||'用電變更')}</span><time>${escapeHTML(formattedTime(d.createdAt))}</time><p>${escapeHTML(d.reason||'用電狀態已更新')}</p></article>`).join(''):'<p class="empty-message">目前沒有符合條件的紀錄。</p>';}
+function renderEdit(){const rooms=activeRooms(),devices=visibleDevices();const currentRoom=$('new-appliance-room').value;const options=rooms.map(r=>`<option value="${r.id}">${escapeHTML(friendlyRoom(r.name))}</option>`).join('');$('new-appliance-room').innerHTML=options||'<option value="">尚無房間</option>';if(rooms.some(r=>String(r.id)===currentRoom))$('new-appliance-room').value=currentRoom;$('new-appliance-form').querySelector('button[type=submit]').disabled=!rooms.length;
+ $('manage-rooms').innerHTML=rooms.map(r=>{const c=devices.filter(a=>a.roomId===r.id).length;return `<div class="compact-row"><div><strong>${escapeHTML(friendlyRoom(r.name))}</strong><small>${c} 台電器</small></div><div class="compact-actions"><button type="button" data-manage="rename-room" data-id="${r.id}">改名</button><button type="button" class="danger" data-manage="delete-room" data-id="${r.id}">刪除</button></div></div>`;}).join('')||'<p class="empty-message">家中目前沒有房間</p>';
+ $('manage-appliances').innerHTML=devices.map(a=>`<div class="compact-row"><div><strong>${escapeHTML(friendlyName(a.name))}</strong><small>${escapeHTML(friendlyRoom(rooms.find(r=>r.id===a.roomId)?.name))} · ${num(a.ratedPower)} W</small></div><div class="compact-actions"><button type="button" data-manage="rename-device" data-id="${a.id}">改名</button><button type="button" data-manage="move-device" data-id="${a.id}">換房間</button></div></div>`).join('')||'<p class="empty-message">家中目前沒有電器</p>';}
+function renderSimulationSelections(){const d=ui.data;if(!d)return;const options=visibleDevices();for(const id of ['usage-appliance','repair-appliance']){const node=$(id),before=node.value;const items=id==='repair-appliance'?options.filter(a=>a.state==='faulted'):options;node.innerHTML=items.map(a=>`<option value="${a.id}">${escapeHTML(friendlyName(a.name))}</option>`).join('')||'<option value="">沒有可選擇的電器</option>';if(items.some(a=>String(a.id)===before))node.value=before;}
+ $('repair-form').querySelector('button[type=submit]').disabled=!options.some(a=>a.state==='faulted');}
+function renderAll(){renderSummary();renderMap();renderEdit();renderSimulationSelections();if(ui.decisions)renderDecisions();}
+async function loadStatus(){if(ui.busy||document.hidden)return;try{const data=await request('/status');if(!Array.isArray(data?.rooms)||!Array.isArray(data?.appliances))throw Error('資料格式不正確');ui.data=data;ui.offline=false;renderAll();}catch{ui.offline=true;ui.data=null;renderAll();}}
+async function loadDecisions(){if(ui.busy||document.hidden)return;try{const data=await request('/decisions?limit=100');ui.decisions=Array.isArray(data)?data:[];if($('drawer-history').hidden===false)renderDecisions();}catch{ui.decisions=[];if($('drawer-history').hidden===false)renderDecisions();}}
+function openPanel(panel){closeMainMenu();ui.panel=panel;if(panel!=='home')ui.selectedDeviceId=null;const opened=panel!=='home';$('drawer').hidden=!opened;$('drawer-shade').hidden=!opened||panel==='edit';document.querySelectorAll('.nav-button').forEach(b=>{const active=b.dataset.panel===panel;b.classList.toggle('is-current',active);b.setAttribute('aria-pressed',String(active));});
+ for(const p of ['simulation','history','edit'])$(`drawer-${p}`).hidden=p!==panel;
+ const names={simulation:['TRY IT OUT','模擬測試'],history:['WHAT HAPPENED','決策紀錄'],edit:['MAKE IT YOURS','編輯家園']};if(opened){$('drawer-kicker').textContent=names[panel][0];$('drawer-title').textContent=names[panel][1];}
+ document.body.classList.toggle('edit-mode',panel==='edit'||ui.placingDeviceId!==null);$('edit-hint').hidden=!(panel==='edit'||ui.placingDeviceId!==null);$('edit-hint').textContent=ui.placingDeviceId!==null?'點選房間內的空白位置，放置新電器':'編輯中 · 拖曳電器調整擺放位置';renderMap();if(panel==='history')void loadDecisions();if(panel==='edit')renderEdit();positionPopover();}
+function setEditTab(tab){ui.editTab=tab;$('edit-rooms-pane').hidden=tab!=='rooms';$('edit-devices-pane').hidden=tab!=='devices';document.querySelectorAll('.drawer-tab').forEach(b=>{const active=b.dataset.editTab===tab;b.classList.toggle('active',active);b.setAttribute('aria-selected',String(active));});}
+function handleDeviceAction(a,el){if(ui.busy||!ui.data)return;const id=Number(el.dataset.id),item=ui.data.appliances.find(a=>a.id===id);if(!item)return;let path,options,message;if(a==='power'){const on=el.dataset.on==='true';path=`/appliances/${id}/power`;options=body('PUT',{on});message=on?`${friendlyName(item.name)}已送出開啟要求`:`${friendlyName(item.name)}已關閉`;}else{const enabled=el.dataset.enabled==='true';path=`/appliances/${id}/priority`;options=body('PUT',{enabled});message=enabled?'已設定優先供電':'已取消優先供電';}void perform(path,options,message);}
+async function handleManage(action,id){const room=ui.data?.rooms.find(r=>r.id===id),device=ui.data?.appliances.find(a=>a.id===id);if(action==='rename-room'&&room){const name=prompt('房間的新名稱',room.name);if(name===null)return;if(!name.trim())return toast('請輸入房間名稱',true);await perform(`/rooms/${id}`,body('PATCH',{name:name.trim()}),'房間名稱已修改');}
+ else if(action==='delete-room'&&room){if(!confirm(`確定刪除「${friendlyRoom(room.name)}」？房間中有電器時無法刪除。`))return;await perform(`/rooms/${id}`,{method:'DELETE'},'房間已刪除',()=>{delete ui.layout.extra[id];saveLayout();});}
+ else if(action==='rename-device'&&device){const name=prompt('電器的新名稱',device.name);if(name===null)return;if(!name.trim())return toast('請輸入電器名稱',true);await perform(`/appliances/${id}`,body('PATCH',{name:name.trim()}),'電器名稱已修改');}
+ else if(action==='move-device'&&device){const choices=activeRooms();const details=choices.map(r=>`${r.id}：${friendlyRoom(r.name)}`).join('\n');const value=prompt(`移到哪個房間？請輸入房間編號：\n${details}`,String(device.roomId));if(value===null)return;const roomId=Number(value);if(!choices.some(r=>r.id===roomId))return toast('請輸入有效的房間編號',true);await perform(`/appliances/${id}`,body('PATCH',{roomId}),'電器已移動',()=>{delete ui.layout.devices[id];saveLayout();});}}
+function pointerToSvg(event){const svg=$('home-svg');const ctm=svg.getScreenCTM();if(!ctm)return null;const p=svg.createSVGPoint();p.x=event.clientX;p.y=event.clientY;return p.matrixTransform(ctm.inverse());}
+function roomAt(x,y){return buildRooms().rooms.find(r=>x>=r.x+8&&x<=r.x+r.w-8&&y>=r.y+12&&y<=r.y+r.h-10);}
+function saveDeviceAt(id,room,x,y){ui.layout.devices[id]={roomId:room.id,fx:Math.max(.08,Math.min(.92,(x-room.x)/room.w)),fy:Math.max(.18,Math.min(.87,(y-room.y)/room.h))};saveLayout();ui.mapSignature='';renderMap(true);}
+function placeAt(event){if(ui.placingDeviceId===null||!ui.data)return false;const p=pointerToSvg(event);if(!p)return false;const room=roomAt(p.x,p.y);if(!room){toast('請在房間內點選擺放位置',true);return true;}const a=ui.data.appliances.find(x=>x.id===ui.placingDeviceId);if(!a){ui.placingDeviceId=null;return false;}
+ const deviceId=ui.placingDeviceId;ui.placingDeviceId=null;
+ if(a.roomId!==room.id){void perform(`/appliances/${deviceId}`,body('PATCH',{roomId:room.id}),'電器已放置',()=>{saveDeviceAt(deviceId,room,p.x,p.y);openPanel('home');});}else{saveDeviceAt(deviceId,room,p.x,p.y);openPanel('home');toast(`${friendlyName(a.name)}已放進${friendlyRoom(room.name)}`);}
+ return true;}
+function onSvgPointerDown(e){if(!(ui.panel==='edit'||ui.placingDeviceId!==null)||ui.busy||ui.placingDeviceId!==null)return;const node=e.target.closest('[data-device-id]');if(!node||!ui.data)return;const id=Number(node.dataset.deviceId),a=ui.data.appliances.find(z=>z.id===id);if(!a)return;const p=pointerToSvg(e);if(!p)return;ui.dragging={id,roomId:a.roomId,start:p,baseX:Number(node.dataset.x),baseY:Number(node.dataset.y),node,moved:false,pointerId:e.pointerId};$('home-svg').setPointerCapture(e.pointerId);node.classList.add('dragging');e.preventDefault();}
+function onSvgPointerMove(e){const d=ui.dragging;if(!d||e.pointerId!==d.pointerId)return;const p=pointerToSvg(e);if(!p)return;const dx=p.x-d.start.x,dy=p.y-d.start.y;if(Math.abs(dx)+Math.abs(dy)>7)d.moved=true;if(d.moved)d.node.setAttribute('transform',`translate(${d.baseX+dx} ${d.baseY+dy})`);}
+function onSvgPointerUp(e){const d=ui.dragging;if(!d||e.pointerId!==d.pointerId)return;ui.dragging=null;try{$('home-svg').releasePointerCapture(e.pointerId);}catch{}if(!d.moved){d.node.classList.remove('dragging');return;}ui.suppressClickUntil=Date.now()+300;const p=pointerToSvg(e);if(!p){renderMap(true);return;}const x=d.baseX+p.x-d.start.x,y=d.baseY+p.y-d.start.y;const room=roomAt(x,y);if(!room){toast('請將電器放置在房間內',true);renderMap(true);return;}if(room.id===d.roomId){saveDeviceAt(d.id,room,x,y);toast('已記住電器擺放位置');}else{void perform(`/appliances/${d.id}`,body('PATCH',{roomId:room.id}),'電器已移到新房間',()=>saveDeviceAt(d.id,room,x,y));}}
+function adjustZoom(delta){ui.zoom=Math.max(70,Math.min(180,ui.zoom+delta));$('map-scale').style.width=ui.zoom+'%';$('zoom-label').textContent=ui.zoom+'%';positionPopover();}
+function closeMainMenu(){const menu=$('main-menu'),button=$('menu-toggle');if(menu)menu.hidden=true;if(button)button.setAttribute('aria-expanded','false');}
+function setupEvents(){document.querySelectorAll('[data-panel]').forEach(el=>el.addEventListener('click',()=>openPanel(el.dataset.panel)));
+ $('menu-toggle').addEventListener('click',e=>{e.stopPropagation();const menu=$('main-menu');menu.hidden=!menu.hidden;$('menu-toggle').setAttribute('aria-expanded',String(!menu.hidden));});
+ document.addEventListener('click',e=>{if(!e.target.closest('.floating-menu'))closeMainMenu();});
+ $('close-drawer').addEventListener('click',()=>openPanel('home'));$('drawer-shade').addEventListener('click',()=>openPanel('home'));
+ for(const button of document.querySelectorAll('[data-edit-tab]'))button.addEventListener('click',()=>setEditTab(button.dataset.editTab));
+ $('zoom-out').addEventListener('click',()=>adjustZoom(-15));$('zoom-in').addEventListener('click',()=>adjustZoom(15));$('zoom-reset').addEventListener('click',()=>{ui.zoom=100;$('map-scale').style.width='100%';$('zoom-label').textContent='100%';$('map-scroll').scrollTo({left:0,top:0,behavior:'smooth'});positionPopover();});
+ $('map-scroll').addEventListener('scroll',()=>positionPopover(),{passive:true});window.addEventListener('resize',()=>positionPopover());
+ document.addEventListener('keydown',(e)=>{if(e.key==='Escape'){closeMainMenu();if(ui.placingDeviceId!==null){ui.placingDeviceId=null;toast('已取消擺放');openPanel('home');}else if(ui.panel!=='home')openPanel('home');else if(ui.selectedDeviceId!==null){ui.selectedDeviceId=null;renderMap();}}
+ if((e.key==='Enter'||e.key===' ')&&e.target.matches('[data-device-id]')){e.preventDefault();e.target.click();}});
+ document.addEventListener('click',(e)=>{const close=e.target.closest('[data-close-device]');if(close){ui.selectedDeviceId=null;renderMap();return;}const da=e.target.closest('[data-device-action]');if(da){handleDeviceAction(da.dataset.deviceAction,da);return;}const manage=e.target.closest('[data-manage]');if(manage){void handleManage(manage.dataset.manage,Number(manage.dataset.id));return;}
+ const svg=e.target.closest('#home-svg');if(!svg||Date.now()<(ui.suppressClickUntil||0))return;if(placeAt(e))return;const node=e.target.closest('[data-device-id]');if(node&&ui.data){ui.selectedDeviceId=Number(node.dataset.deviceId);renderMap();return;}if(ui.panel==='home'&&ui.selectedDeviceId!==null){ui.selectedDeviceId=null;renderMap();}});
+ $('home-svg').addEventListener('pointerdown',onSvgPointerDown);$('home-svg').addEventListener('pointermove',onSvgPointerMove);$('home-svg').addEventListener('pointerup',onSvgPointerUp);$('home-svg').addEventListener('pointercancel',()=>{ui.dragging=null;renderMap(true);});
+ $('rule-filter').addEventListener('change',renderDecisions);$('refresh-decisions').addEventListener('click',()=>void loadDecisions());
+ $('new-appliance-adjustment').addEventListener('change',e=>{$('reduced-field').hidden=e.target.value!=='reduce';$('new-appliance-reduced').required=e.target.value==='reduce';});
+ $('temperature-form').addEventListener('submit',e=>{e.preventDefault();const indoorTemperature=Number($('sim-temperature').value);if(!Number.isFinite(indoorTemperature))return toast('請輸入有效的室溫',true);void perform('/simulation/temperature',body('PUT',{indoorTemperature}),'室溫已更新');});
+ $('limit-form').addEventListener('submit',e=>{e.preventDefault();const powerLimit=Number($('sim-power-limit').value);if(!Number.isSafeInteger(powerLimit)||powerLimit<=0)return toast('請輸入正整數',true);void perform('/simulation/power-limit',body('PUT',{powerLimit}),'用電上限已更新');});
+ $('usage-form').addEventListener('submit',e=>{e.preventDefault();const id=Number($('usage-appliance').value),power=Number($('usage-power').value);if(!id||!Number.isFinite(power)||power<0)return toast('請選擇電器並輸入正確功率',true);void perform(`/simulation/appliances/${id}/usage`,body('POST',{power}),'已完成用電異常模擬');});
+ $('repair-form').addEventListener('submit',e=>{e.preventDefault();const id=Number($('repair-appliance').value);if(!id)return toast('目前沒有故障電器',true);void perform(`/simulation/appliances/${id}/repair`,{method:'POST'},'電器已修復');});
+ $('reset-home').addEventListener('click',()=>{if(!confirm('確定重置嗎？所有新增的房間、電器與決策紀錄將被清除，恢復初始家園。'))return;void perform('/simulation/reset',{method:'POST'},'家園已恢復初始狀態',()=>{ui.layout={devices:{},extra:{}};saveLayout();ui.selectedDeviceId=null;ui.placingDeviceId=null;renderAll();});});
+ $('new-room-form').addEventListener('submit',async e=>{e.preventDefault();const name=$('new-room-name').value.trim(),side=$('new-room-side').value;if(!name)return toast('請輸入房間名稱',true);if(isTestRoom({name}))return toast('請使用正式的房間名稱',true);
+ const created=await perform('/rooms',body('POST',{name}),'新房間已加入家中',(result)=>{if(result?.id){ui.layout.extra[result.id]=takeSlot(result.id,side);saveLayout();}ui.mapSignature='';renderMap(true);});if(created){$('new-room-name').value='';setTimeout(()=>{$('map-scroll').scrollLeft=$('map-scroll').scrollWidth;},90);}});
+ $('new-appliance-form').addEventListener('submit',async e=>{e.preventDefault();const data=new FormData(e.target);const adjustment=$('new-appliance-adjustment').value;const value={name:$('new-appliance-name').value.trim(),roomId:Number($('new-appliance-room').value),ratedPower:Number($('new-appliance-power').value),adjustment};if(!value.name||!value.roomId||!Number.isSafeInteger(value.ratedPower)||value.ratedPower<=0)return toast('請填寫正確的電器資料',true);if(adjustment==='reduce'){value.reducedPower=Number($('new-appliance-reduced').value);if(!Number.isSafeInteger(value.reducedPower)||value.reducedPower<=0||value.reducedPower>=value.ratedPower)return toast('降低後的功率必須小於額定功率',true);}
+ const created=await perform('/appliances',body('POST',value),'電器已新增，請在地圖上選擇位置');if(created?.id){ui.placingDeviceId=created.id;e.target.reset();$('reduced-field').hidden=true;$('new-appliance-reduced').required=false;openPanel('home');$('edit-hint').hidden=false;}else if(created)e.target.reset();});
 }
-function renderSimulationSelections() {
-  if (!ui.status) return;
-  const appliances = ui.status.appliances;
-  const signature = appliances.map((a) => `${a.id}:${a.name}:${a.state}:${a.ratedPower}`).join('|');
-  if (signature === ui.applianceSelectSignature) return;
-  ui.applianceSelectSignature = signature;
-  updateSelect('usage-appliance', appliances, (item) => `${friendlyName(item.name)}（額定 ${item.ratedPower} W）`, '尚無電器');
-  updateSelect('repair-appliance', appliances.filter((item) => item.state === 'faulted'), (item) => friendlyName(item.name), '目前沒有故障電器');
-  $('repair-form').querySelector('button').disabled = appliances.every((item) => item.state !== 'faulted');
-  updateUsageSuggestion();
-}
-function updateUsageSuggestion() {
-  const selectedId = Number($('usage-appliance').value);
-  const appliance = ui.status?.appliances.find((item) => item.id === selectedId);
-  if (appliance) $('usage-power').placeholder = `超過 ${number(appliance.ratedPower * 1.5)} W 才會故障`;
-}
-function renderSettings() {
-  if (!ui.status) return;
-  const { rooms, appliances } = ui.status;
-  $('room-count').textContent = `${rooms.length} 個房間`;
-  $('settings-appliance-count').textContent = `${appliances.length} 台電器`;
-  $('settings-rooms').innerHTML = rooms.map((room) => `<div class="management-row"><div><strong>${safe(friendlyRoom(room.name))}</strong><small>房間編號：${room.id} · ${appliances.filter((a) => a.roomId === room.id).length} 台電器</small></div><div class="management-actions"><button type="button" class="flat-button" data-action="rename-room" data-id="${room.id}">修改</button><button type="button" class="flat-button danger" data-action="delete-room" data-id="${room.id}">刪除</button></div></div>`).join('') || '<p class="empty-subtle">尚未建立房間</p>';
-  $('settings-appliances').innerHTML = appliances.map((item) => `<div class="management-row"><div><strong>${safe(friendlyName(item.name))}</strong><small>${safe(roomName(item.roomId))} · 額定 ${number(item.ratedPower)} W</small></div><div class="management-actions"><button type="button" class="flat-button" data-action="edit-appliance" data-id="${item.id}">修改</button><button type="button" class="flat-button danger" data-action="delete-appliance" data-id="${item.id}">刪除</button></div></div>`).join('') || '<p class="empty-subtle">尚無電器</p>';
-  const signature = rooms.map((r) => `${r.id}:${r.name}`).join('|');
-  if (signature !== ui.roomSelectSignature) {
-    ui.roomSelectSignature = signature;
-    updateSelect('new-appliance-room', rooms, (item) => friendlyRoom(item.name), '請先建立房間');
-    $('new-appliance-form').querySelector('button[type="submit"]').disabled = rooms.length === 0;
-  }
-}
-
-async function mutate(path, options, successText, refreshSettings = false) {
-  if (ui.busy) return;
-  ui.busy = true;
-  document.body.classList.add('is-busy');
-  const disabledBefore = new Map([...document.querySelectorAll('button')].map((button) => [button, button.disabled]));
-  disabledBefore.forEach((wasDisabled, button) => { button.disabled = true; });
-  try {
-    const response = await request(path, options);
-    if (response && Array.isArray(response.appliances) && Array.isArray(response.rooms)) {
-      ui.status = response;
-      ui.statusError = '';
-    } else {
-      ui.status = await request('/status');
-      ui.statusError = '';
-    }
-    renderStatus();
-    // Clear the cached selection signature if the backend reset, added or removed devices.
-    if (refreshSettings) { ui.applianceSelectSignature = ''; ui.roomSelectSignature = ''; }
-    toast(successText);
-  } catch (error) {
-    toast(error.message || '操作失敗，請再試一次', true);
-    try { ui.status = await request('/status'); ui.statusError = ''; } catch { /* keep last known status */ }
-    if (ui.status) renderStatus();
-  } finally {
-    ui.busy = false;
-    document.body.classList.remove('is-busy');
-    disabledBefore.forEach((wasDisabled, button) => { if (button.isConnected) button.disabled = wasDisabled; });
-    if (ui.status) {
-      renderAppliances(); renderSettings(); renderSimulationSelections();
-    }
-    await loadDecisions();
-  }
-}
-
-function handleCardAction(action, id, button) {
-  const item = ui.status?.appliances.find((a) => a.id === id);
-  if (!item) return;
-  if (action === 'power') {
-    const on = button.dataset.on === 'true';
-    void mutate(`/appliances/${id}/power`, payload('PUT', { on }), `${friendlyName(item.name)}已送出${on ? '開啟' : '關閉'}要求`);
-  } else if (action === 'priority') {
-    const enabled = button.dataset.enabled === 'true';
-    void mutate(`/appliances/${id}/priority`, payload('PUT', { enabled }), `${friendlyName(item.name)}${enabled ? '已設為優先' : '已取消優先'}`);
-  }
-}
-function manageRowAction(action, id) {
-  const room = ui.status?.rooms.find((item) => item.id === id);
-  const appliance = ui.status?.appliances.find((item) => item.id === id);
-  if (action === 'rename-room' && room) {
-    const name = prompt('請輸入新的房間名稱：', room.name);
-    if (name === null) return;
-    if (!name.trim()) return toast('房間名稱不可為空', true);
-    void mutate(`/rooms/${id}`, payload('PATCH', { name: name.trim() }), '房間名稱已更新', true);
-  } else if (action === 'delete-room' && room) {
-    if (confirm(`確定刪除「${friendlyRoom(room.name)}」？房間內仍有電器時後端會拒絕刪除。`)) void mutate(`/rooms/${id}`, { method: 'DELETE' }, '房間已刪除', true);
-  } else if (action === 'edit-appliance' && appliance) {
-    const name = prompt('請輸入新的電器名稱：', appliance.name);
-    if (name === null) return;
-    if (!name.trim()) return toast('電器名稱不可為空', true);
-    const rooms = ui.status.rooms;
-    const roomHelp = rooms.map((r) => `${r.id}：${friendlyRoom(r.name)}`).join('\n');
-    const roomInput = prompt(`請輸入房間編號（目前為 ${appliance.roomId}）：\n${roomHelp}`, String(appliance.roomId));
-    if (roomInput === null) return;
-    const roomId = Number(roomInput);
-    if (!rooms.some((r) => r.id === roomId)) return toast('請輸入清單中的有效房間編號', true);
-    void mutate(`/appliances/${id}`, payload('PATCH', { name: name.trim(), roomId }), '電器資訊已更新', true);
-  } else if (action === 'delete-appliance' && appliance) {
-    if (confirm(`確定永久刪除「${friendlyName(appliance.name)}」？`)) void mutate(`/appliances/${id}`, { method: 'DELETE' }, '電器已刪除', true);
-  }
-}
-
-function bindEvents() {
-  window.addEventListener('hashchange', setPageFromHash);
-  document.addEventListener('keydown', (event)=>{if(event.key==='Escape' && ui.selectedApplianceId!==null){ui.selectedApplianceId=null;renderAppliances();}});
-  document.addEventListener('click', (event) => {
-    if (event.target.closest('[data-close-device]')) { ui.selectedApplianceId=null; renderAppliances(); return; }
-    const applianceButton = event.target.closest('[data-open-device]');
-    if (applianceButton && ui.status) {
-      const id=Number(applianceButton.dataset.openDevice);
-      const appliance=ui.status.appliances.find(a=>a.id===id);
-      if (appliance) {ui.selectedApplianceId=id;ui.selectedRoomId=appliance.roomId;renderAppliances();}
-      return;
-    }
-    const roomButton = event.target.closest('button[data-room-id]');
-    if (roomButton && ui.status) { ui.selectedRoomId = Number(roomButton.dataset.roomId); ui.selectedApplianceId=null; renderAppliances(); return; }
-    const button = event.target.closest('button[data-action]');
-    if (!button || ui.busy) return;
-    const action = button.dataset.action;
-    const id = Number(button.dataset.id);
-    if (action === 'power' || action === 'priority') handleCardAction(action, id, button);
-    else if (action === 'reset') {
-      if (confirm('確定要重置？這會清除所有模擬資料、房間與電器修改，以及全部決策紀錄。')) {
-        ui.selectedRoomId = null;
-        void mutate('/simulation/reset', { method: 'POST' }, '模擬已重置為初始狀態', true);
-        $('sim-temperature').dataset.initialized = '';
-        $('sim-power-limit').dataset.initialized = '';
-      }
-    } else manageRowAction(action, id);
-  });
-  $('rule-filter').addEventListener('change', (event) => { ui.ruleFilter = event.target.value; renderDecisions(); });
-  $('refresh-decisions').addEventListener('click', () => { void loadDecisions(); });
-  $('usage-appliance').addEventListener('change', updateUsageSuggestion);
-  $('new-appliance-adjustment').addEventListener('change', (event) => {
-    const reduced = event.target.value === 'reduce';
-    $('reduced-field').hidden = !reduced;
-    $('new-appliance-reduced').required = reduced;
-  });
-  $('temperature-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const indoorTemperature = Number($('sim-temperature').value);
-    if (!Number.isFinite(indoorTemperature)) return toast('請輸入有效室溫', true);
-    void mutate('/simulation/temperature', payload('PUT', { indoorTemperature }), '室內溫度已更新');
-  });
-  $('limit-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const powerLimit = Number($('sim-power-limit').value);
-    if (!Number.isSafeInteger(powerLimit) || powerLimit <= 0) return toast('用電上限必須是正整數', true);
-    void mutate('/simulation/power-limit', payload('PUT', { powerLimit }), '用電上限已更新');
-  });
-  $('usage-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const id = Number($('usage-appliance').value);
-    const power = Number($('usage-power').value);
-    if (!id || !Number.isFinite(power) || power < 0) return toast('請選擇電器並輸入有效功率', true);
-    void mutate(`/simulation/appliances/${id}/usage`, payload('POST', { power }), '用電模擬已送出');
-  });
-  $('repair-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const id = Number($('repair-appliance').value);
-    if (!id) return toast('目前沒有可修復的電器', true);
-    void mutate(`/simulation/appliances/${id}/repair`, { method: 'POST' }, '電器已修復');
-  });
-  $('new-room-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const name = $('new-room-name').value.trim();
-    if (!name) return toast('請輸入房間名稱', true);
-    void mutate('/rooms', payload('POST', { name }), '房間已新增', true);
-    $('new-room-name').value = '';
-  });
-  $('new-appliance-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const adjustment = String(data.get('adjustment'));
-    const body = {
-      name: String(data.get('name') || '').trim(), roomId: Number(data.get('roomId')),
-      ratedPower: Number(data.get('ratedPower')), adjustment,
-    };
-    if (!body.name || !body.roomId || !Number.isSafeInteger(body.ratedPower) || body.ratedPower <= 0) return toast('請完整填寫正確的電器資料', true);
-    if (adjustment === 'reduce') {
-      body.reducedPower = Number(data.get('reducedPower'));
-      if (!Number.isSafeInteger(body.reducedPower) || body.reducedPower <= 0 || body.reducedPower >= body.ratedPower) return toast('降載功率必須大於 0 且小於額定功率', true);
-    }
-    void mutate('/appliances', payload('POST', body), '電器已新增', true);
-    form.reset();
-    $('reduced-field').hidden = true;
-    $('new-appliance-reduced').required = false;
-  });
-}
-
-function start() {
-  bindEvents();
-  setPageFromHash();
-  void checkHealth();
-  void loadStatus();
-  void loadDecisions();
-  setInterval(() => { void loadStatus(); }, REFRESH_INTERVAL);
-  setInterval(() => { if (ui.page === 'dashboard' || ui.page === 'decisions') void loadDecisions(); }, 5000);
-  setInterval(() => { void checkHealth(); }, 20000);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { void checkHealth(); void loadStatus(); void loadDecisions(); }
-  });
-}
-start();
+function boot(){setupEvents();setEditTab('rooms');renderAll();void loadStatus();void loadDecisions();setInterval(()=>{if(!ui.dragging)void loadStatus();},REFRESH_INTERVAL);setInterval(()=>{if(ui.panel==='history')void loadDecisions();},6500);document.addEventListener('visibilitychange',()=>{if(!document.hidden){void loadStatus();void loadDecisions();}});}
+boot();
