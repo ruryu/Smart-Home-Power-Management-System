@@ -7,7 +7,9 @@ const API = '/api';
 const REFRESH_MS = 2000;
 const T = 16; // 一格的像素大小（邏輯像素）
 const ROOM_W = 12; // 每間房間佔的格數（含左邊共用的牆）
-const HOUSE_H = 23; // 房子高度：上排房間 0–9、走廊 10–12、下排房間 13–22
+const COLS = 3; // 每組每排 3 間，一組共 6 間
+const BLOCK_H = 22; // 一組的高度：上排房間 0–9、走廊 10–12、下排房間 13–22（第 22 列和下一組共用）
+const CORRIDOR_W = 4; // 左側直走廊（含外牆）的寬度，用來連接每一組的橫走廊
 const MARGIN = 5; // 房子四周的草地格數
 const SPEED = 100; // 角色速度（邏輯像素 / 秒）
 const REACH = 24; // 離電器多近可以操作
@@ -173,11 +175,14 @@ function buildWorld(status) {
     else if (kind === 'bedroom' || kind === 'bathroom') bottomRow.push(room);
     else (topRow.length <= bottomRow.length ? topRow : bottomRow).push(room);
   }
-  const cols = Math.max(3, topRow.length, bottomRow.length);
-  const W = MARGIN * 2 + cols * ROOM_W + 1;
-  const H = MARGIN * 2 + HOUSE_H;
+  // 每排滿 3 間就開新的一組，放在下面
+  const blocks = Math.max(1, Math.ceil(Math.max(topRow.length, bottomRow.length) / COLS));
+  const hw = CORRIDOR_W + COLS * ROOM_W; // 房子寬度（不含最右邊那道牆）
+  const houseH = blocks * BLOCK_H + 1;
+  const W = MARGIN * 2 + hw + 1;
+  const H = MARGIN * 2 + houseH;
   const w = {
-    W, H, cols,
+    W, H, blocks, hw, houseH,
     floor: new Uint8Array(W * H),
     solid: new Uint8Array(W * H),
     room: new Int32Array(W * H),
@@ -197,19 +202,25 @@ function buildWorld(status) {
 
   // 先全部鋪草地，房子範圍先全部當牆
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) set(x, y, F.GRASS, false);
-  const hx = MARGIN, hy = MARGIN, hw = cols * ROOM_W;
-  for (let y = hy; y < hy + HOUSE_H; y++) for (let x = hx; x <= hx + hw; x++) set(x, y, F.WALL, true);
+  const hx = MARGIN, hy = MARGIN;
+  for (let y = hy; y < hy + houseH; y++) for (let x = hx; x <= hx + hw; x++) set(x, y, F.WALL, true);
 
-  // 走廊
-  for (let y = hy + 10; y <= hy + 12; y++) for (let x = hx + 1; x < hx + hw; x++) set(x, y, F.HALL, false);
+  // 每一組的橫走廊
+  for (let b = 0; b < blocks; b++) {
+    const yb = hy + b * BLOCK_H;
+    for (let y = yb + 10; y <= yb + 12; y++) for (let x = hx + 1; x < hx + hw; x++) set(x, y, F.HALL, false);
+  }
+  // 左側直走廊：從第一組的走廊通到最後一組的走廊
+  for (let y = hy + 10; y <= hy + (blocks - 1) * BLOCK_H + 12; y++) for (let x = hx + 1; x < hx + CORRIDOR_W; x++) set(x, y, F.HALL, false);
 
-  // 房間：上下兩排，由左往右排
-  for (let i = 0; i < cols * 2; i++) {
-    const col = Math.floor(i / 2);
+  // 房間：第 k 間放在第 floor(k/3) 組、第 k%3 欄，上排或下排由房間類型決定
+  for (let i = 0; i < blocks * COLS * 2; i++) {
     const top = i % 2 === 0;
-    const room = (top ? topRow : bottomRow)[col];
-    const x0 = hx + col * ROOM_W;
-    const y0 = hy + (top ? 0 : 13);
+    const k = Math.floor(i / 2);
+    const room = (top ? topRow : bottomRow)[k];
+    const yb = hy + Math.floor(k / COLS) * BLOCK_H;
+    const x0 = hx + CORRIDOR_W + (k % COLS) * ROOM_W;
+    const y0 = yb + (top ? 0 : 13);
     if (!room) {
       // 沒有房間的位置畫成空地（不能走）
       for (let y = y0 + 1; y <= y0 + 8; y++) for (let x = x0 + 1; x <= x0 + 11; x++) set(x, y, F.VOID, true);
@@ -247,7 +258,7 @@ function buildWorld(status) {
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       if (w.floor[idx(x, y)] !== F.GRASS) continue;
-      const nearHouse = x >= hx - 1 && x <= hx + hw + 1 && y >= hy - 1 && y <= hy + HOUSE_H;
+      const nearHouse = x >= hx - 1 && x <= hx + hw + 1 && y >= hy - 1 && y <= hy + houseH;
       const nearPath = Math.abs(y - (hy + 11)) <= 1 && x < hx;
       if (nearHouse || nearPath) continue;
       const border = x === 0 || y === 0 || x === W - 1 || y === H - 1;
@@ -382,8 +393,14 @@ function renderStatic(w) {
 
   // 走廊上的長地毯與大門地墊
   const hx = MARGIN, hy = MARGIN;
-  r((hx + 2) * T, (hy + 11) * T + 3, (w.cols * ROOM_W - 3) * T, 10, '#8a4f3c');
-  r((hx + 2) * T, (hy + 11) * T + 5, (w.cols * ROOM_W - 3) * T, 6, '#a8644c');
+  const runnerBottom = (hy + (w.blocks - 1) * BLOCK_H + 11) * T + 13;
+  r((hx + 2) * T + 3, (hy + 11) * T + 3, 10, runnerBottom - (hy + 11) * T - 3, '#8a4f3c');
+  r((hx + 2) * T + 5, (hy + 11) * T + 5, 6, runnerBottom - (hy + 11) * T - 7, '#a8644c');
+  for (let b = 0; b < w.blocks; b++) {
+    const y = (hy + b * BLOCK_H + 11) * T;
+    r((hx + 2) * T + 3, y + 3, (w.hw - 3) * T - 3, 10, '#8a4f3c');
+    r((hx + 2) * T + 5, y + 5, (w.hw - 3) * T - 7, 6, '#a8644c');
+  }
   r(hx * T + 2, (hy + 11) * T + 2, 12, 12, '#6b8f4e');
 
   for (const d of w.decor) drawDecor(g, d);
@@ -867,7 +884,8 @@ function render(t) {
   };
 
   for (const room of w.rooms) {
-    const [sx, sy] = toScreen((room.x0 + 6.5) * T, room.top ? room.y0 * T + 7 : (room.y0 + 9) * T + 13);
+    // 房名都掛在房間上方的牆；下排房間的上牆有門，所以往左移開，不擋住門
+    const [sx, sy] = toScreen((room.x0 + (room.top ? 6.5 : 3)) * T, room.y0 * T + 7);
     label(roomName(room.name), sx, sy, '#f4f1e8', '#1b1d2a', 13);
   }
 
