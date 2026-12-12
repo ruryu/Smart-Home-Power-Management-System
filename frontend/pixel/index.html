@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>像素家園 | Smart Home Power Management</title>
+    <link rel="stylesheet" href="./pixel.css" />
+    <script defer src="./pixel.js"></script>
+  </head>
+  <body>
+    <canvas id="world" aria-label="像素家園地圖，用方向鍵或 WASD 移動角色"></canvas>
+
+    <section id="hud" class="panel" aria-live="polite">
+      <div class="hud-title">⚡ 智慧家庭用電</div>
+      <div class="meter" aria-hidden="true">
+        <div id="meter-fill" class="meter-fill"></div>
+        <div id="meter-restore" class="meter-mark" title="自動恢復門檻"></div>
+      </div>
+      <div class="hud-row"><span>總用電</span><strong id="hud-power">—</strong></div>
+      <div class="hud-row"><span>室溫</span><strong id="hud-temp">—</strong></div>
+      <div id="hud-comfort" class="tag tag-cool" hidden>舒適保護啟動中</div>
+      <ul id="warnings" class="warnings"></ul>
+    </section>
+
+    <section id="room-panel" class="panel">
+      <div class="room-title"><span id="room-name">走廊</span></div>
+      <ul id="room-list" class="room-list"></ul>
+    </section>
+
+    <section id="card" class="panel card" hidden aria-live="polite"></section>
+
+    <aside id="drawer" class="panel drawer" hidden>
+      <div class="drawer-head">
+        <h2 id="drawer-title"></h2>
+        <button type="button" class="icon-btn" data-close-drawer aria-label="關閉">✕</button>
+      </div>
+      <div id="drawer-body"></div>
+    </aside>
+
+    <nav id="toolbar" class="panel toolbar">
+      <span id="hint" class="hint">WASD / 方向鍵移動 · 靠近電器按 E · 也可以直接點地圖</span>
+      <button type="button" data-drawer="decisions">📜 決策紀錄</button>
+      <button type="button" data-drawer="simulation">🧪 測試介面</button>
+      <button type="button" data-drawer="manage">🛠 管理</button>
+      <button type="button" class="icon-btn" id="zoom-out" aria-label="縮小">－</button>
+      <button type="button" class="icon-btn" id="zoom-in" aria-label="放大">＋</button>
+    </nav>
+
+    <div id="offline" class="banner" hidden>連不到後端，畫面停在最後一次的資料，正在重試…</div>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </body>
+</html>
