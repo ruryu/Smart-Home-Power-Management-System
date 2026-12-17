@@ -93,12 +93,12 @@ export class AppliancesRepository {
     // 故障時停止運作，並取消使用者的開啟要求，修復後要由使用者重新開啟
     markFaulted(id: number, reason: string): void {
         this.db
-          .prepare("UPDATE appliances SET state = 'faulted', requested_on = 0, state_reason = ? WHERE id = ?")
+          .prepare("UPDATE appliances SET state = 'faulted', requested_on = 0, priority_order = NULL, state_reason = ? WHERE id = ?")
           .run(reason, id);
     }
 
     markRepaired(id: number): void {
-        this.db.prepare("UPDATE appliances SET state = 'off', state_reason = NULL WHERE id = ?").run(id);
+        this.db.prepare("UPDATE appliances SET state = 'off', requested_on = 0, priority_order = NULL, state_reason = NULL WHERE id = ?").run(id);
     }
 
     // 寫回系統計算後的狀態

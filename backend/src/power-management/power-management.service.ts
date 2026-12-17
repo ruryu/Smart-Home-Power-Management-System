@@ -36,6 +36,20 @@ export class PowerManagementService {
         }
 
         this.db.transaction(() => {
+            // 先檢查關機期間保留的優先權，避免為不可行的要求先降載其他裝置。
+            if (on && appliance.priorityOrder !== null) {
+                const context = this.context();
+                const shortfall = priorityShortfall(this.appliances.findAll(), id, context.powerLimit, isComfortActive(context));
+                if (shortfall > 0) {
+                    this.appliances.setPriorityOrder(id, null);
+                    this.decisions.record({
+                        rule: 'B4',
+                        applianceId: id,
+                        action: 'priority-revoke',
+                        reason: `重新開啟 ${appliance.name} 時優先供電不足 ${shortfall}W，撤銷該裝置的優先並依一般規則處理`,
+                    });
+                }
+            }
             this.appliances.setRequestedOn(id, on);
             this.reevaluate();
         })();
@@ -59,11 +73,11 @@ export class PowerManagementService {
             return;
         }
 
-        if (appliance.priorityOrder !== null) return;
         if (appliance.state === 'faulted') {
             throw conflict('APPLIANCE_FAULTED', '裝置故障中，要先到測試介面修復', { applianceId: id });
         }
 
+        if (appliance.priorityOrder !== null) return;
         const context = this.context();
         const { powerLimit } = context;
         const shortfall = priorityShortfall(this.appliances.findAll(), id, powerLimit, isComfortActive(context));
@@ -96,6 +110,14 @@ export class PowerManagementService {
 
         this.db.transaction(() => {
             this.appliances.markFaulted(id, '用電異常，已停止運作，請至測試介面修復');
+            if (appliance.priorityOrder !== null) {
+                this.decisions.record({
+                    rule: 'B4',
+                    applianceId: id,
+                    action: 'priority-revoke',
+                    reason: `${appliance.name} 故障，撤銷優先。修復後須重新申請優先`,
+                });
+            }
             this.decisions.record({
                 rule: 'B5',
                 applianceId: id,

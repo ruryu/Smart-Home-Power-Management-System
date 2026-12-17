@@ -89,24 +89,31 @@ async function request(path, options = {}) {
 }
 const json = (method, data) => ({ method, body: JSON.stringify(data) });
 
+// 送出操作前已在途的輪詢，不得用舊資料覆蓋操作或重置結果。
+let statusVersion = 0;
 async function refresh() {
+  const version = statusVersion;
   try {
-    applyStatus(await request('/status'));
+    const status = await request('/status');
+    if (version !== statusVersion) return;
+    applyStatus(status);
     setOffline(false);
   } catch {
-    setOffline(true);
+    if (version === statusVersion) setOffline(true);
   }
 }
 
 // 執行操作：成功後用回傳的狀態（或重新抓）重畫整個畫面
 async function perform(path, options, success) {
   if (ui.busy) return null;
+  statusVersion++;
   ui.busy = true;
   document.body.classList.add('busy');
   try {
     const result = await request(path, options);
     const status = result && Array.isArray(result.appliances) && Array.isArray(result.rooms) ? result : await request('/status');
     applyStatus(status);
+    setOffline(false);
     toast(success);
     if (ui.drawer === 'decisions') void renderDecisions();
     return result ?? true;
@@ -1164,8 +1171,22 @@ $('drawer').addEventListener('click', async (e) => {
     if (!confirm('確定重置？所有新增的房間、電器和決策紀錄都會清除。')) return;
     if (await perform('/simulation/reset', { method: 'POST' }, '家園已重置')) {
       closeCard();
-      ui.player.x = ui.world.spawn.x;
-      ui.player.y = ui.world.spawn.y;
+      ui.keys.clear();
+      ui.path = null;
+      ui.pathTarget = null;
+      ui.stuck = 0;
+      ui.nearId = null;
+      ui.hoverId = null;
+      ui.roomId = null;
+      Object.assign(ui.player, ui.world.spawn, { dir: 'down', moving: false, step: 0 });
+      ui.cam.ready = false;
+      updateHint();
+      renderRoomPanel();
+      // 僅在重置成功後同步欄位，平時輪詢保留尚未送出的輸入。
+      if (ui.drawer === 'simulation') {
+        $('sim-temp').value = ui.status.indoorTemperature;
+        $('sim-limit').value = ui.status.powerLimit;
+      }
     }
   }
   const row = btn.closest('[data-room]');
