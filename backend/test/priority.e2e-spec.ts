@@ -79,4 +79,106 @@ describe('使用者優先 (e2e)', () => {
     const res = await setPriority(99, true).expect(404);
     expect(res.body.code).toBe('APPLIANCE_NOT_FOUND');
   });
+
+  const setLimit = (powerLimit: number) =>
+    request(app.getHttpServer()).put('/api/simulation/power-limit').send({ powerLimit });
+  const reportHeater = (power: number) =>
+    request(app.getHttpServer()).post('/api/simulation/appliances/4/usage').send({ power });
+  const decisions = async () =>
+    (await request(app.getHttpServer()).get('/api/decisions?limit=50').expect(200)).body as
+      { rule: string; action: string; applianceId: number }[];
+
+  it('拒絕優先會記錄原因，既有優先與電器狀態不受影響', async () => {
+    await setPower(4, true).expect(200);
+    const before = await setPriority(4, true).expect(200);
+    await setPriority(5, true).expect(409);
+    const after = await request(app.getHttpServer()).get('/api/status').expect(200);
+    expect(after.body).toEqual(before.body);
+    expect((await decisions())[0]).toMatchObject({
+      rule: 'B4', action: 'priority-reject', applianceId: 5, reason: expect.stringContaining('1100W'),
+    });
+  });
+
+  it('最低需求 6100W：少 1W 拒絕，剛好相等接受並降載冷氣', async () => {
+    await setLimit(6099).expect(200);
+    await setPower(4, true).expect(200);
+    await setPriority(4, true).expect(200);
+    const rejected = await setPriority(5, true).expect(409);
+    expect(rejected.body.details).toEqual({ shortfall: 1 });
+    await setLimit(6100).expect(200);
+    await setPriority(5, true).expect(200);
+    const result = await setPower(5, true).expect(200);
+    expect(result.body.totalPower).toBe(6100);
+    expect(result.body.unresolvedOverload).toBeNull();
+    expect(stateOf(result.body, 3).state).toBe('reduced');
+    expect(stateOf(result.body, 5)).toMatchObject({ state: 'on', priorityOrder: 2 });
+  });
+
+  it('降低上限只撤銷最近且可調整的優先，重複套用不重複撤銷', async () => {
+    await setPower(5, true).expect(200);
+    await setPriority(5, true).expect(200);
+    await setPower(6, true).expect(200);
+    await setPriority(6, true).expect(200);
+    const result = await setLimit(3500).expect(200);
+    expect(stateOf(result.body, 5)).toMatchObject({ state: 'on', priorityOrder: 1 });
+    expect(stateOf(result.body, 6)).toMatchObject({ state: 'delayed', priorityOrder: null });
+    expect(result.body.totalPower).toBe(3100);
+    await setLimit(3500).expect(200);
+    expect((await decisions()).filter(d => d.action === 'priority-revoke')).toEqual([
+      expect.objectContaining({ rule: 'B4', applianceId: 6 }),
+    ]);
+  });
+
+  it('關機期間上限降低，重新開機時撤銷不可行的優先，不需再次套用上限', async () => {
+    await setPriority(4, true).expect(200);
+    await setLimit(2000).expect(200);
+    const result = await setPower(4, true).expect(200);
+    expect(stateOf(result.body, 4)).toMatchObject({ state: 'delayed', priorityOrder: null, requestedOn: true });
+    expect(result.body.totalPower).toBe(1600);
+    expect(result.body.unresolvedOverload).toBeNull();
+    expect(await decisions()).toContainEqual(expect.objectContaining({ action: 'priority-revoke', applianceId: 4 }));
+  });
+
+  it('150% 保留優先，超過才撤銷，故障期間不能再申請且重複回報不重複撤銷', async () => {
+    await setPower(4, true).expect(200);
+    await setPriority(4, true).expect(200);
+    const edge = await reportHeater(4500).expect(200);
+    expect(stateOf(edge.body, 4)).toMatchObject({ state: 'on', priorityOrder: 1 });
+    const fault = await reportHeater(4501).expect(200);
+    expect(stateOf(fault.body, 4)).toMatchObject({ state: 'faulted', priorityOrder: null, requestedOn: false });
+    await reportHeater(4501).expect(200);
+    const rejected = await setPriority(4, true).expect(409);
+    expect(rejected.body.code).toBe('APPLIANCE_FAULTED');
+    expect((await decisions()).map(d => d.action)).toEqual(['fault', 'priority-revoke', 'priority-accept']);
+  });
+
+  it('修復不復活舊優先，不可繞過烤箱和熱水器同時優先的限制', async () => {
+    await setPower(4, true).expect(200);
+    await setPriority(4, true).expect(200);
+    await reportHeater(4501).expect(200);
+    await setPriority(5, true).expect(200);
+    const repaired = await request(app.getHttpServer()).post('/api/simulation/appliances/4/repair').expect(200);
+    expect(stateOf(repaired.body, 4)).toMatchObject({ state: 'off', requestedOn: false, priorityOrder: null });
+    await setPower(5, true).expect(200);
+    const result = await setPower(4, true).expect(200);
+    expect(result.body.totalPower).toBe(3600);
+    expect(result.body.unresolvedOverload).toBeNull();
+    expect(stateOf(result.body, 4)).toMatchObject({ state: 'delayed', priorityOrder: null });
+    expect(stateOf(result.body, 5).state).toBe('on');
+    const rejected = await setPriority(4, true).expect(409);
+    expect(rejected.body.details.shortfall).toBe(1100);
+    await setPriority(5, false).expect(200);
+    const accepted = await setPriority(4, true).expect(200);
+    expect(stateOf(accepted.body, 4).state).toBe('on');
+    expect(accepted.body.totalPower).toBe(4600);
+  });
+
+  it('關機保留的優先剛好可行時不撤銷', async () => {
+    await setPriority(4, true).expect(200);
+    await setLimit(4100).expect(200);
+    const result = await setPower(4, true).expect(200);
+    expect(stateOf(result.body, 4)).toMatchObject({ state: 'on', priorityOrder: 1 });
+    expect(result.body.totalPower).toBe(4100);
+    expect((await decisions()).some(d => d.action === 'priority-revoke')).toBe(false);
+  });
 });
